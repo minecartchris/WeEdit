@@ -7,6 +7,7 @@ import { RemoteExportPrompts } from "@/components/RemoteExport";
 import { SessionBanner } from "@/components/SessionBanner";
 import { ToolDialogs } from "@/components/ToolDialogs";
 import { useLocalProxies } from "@/lib/proxy";
+import { useLocalStreamFiles } from "@/lib/streamFiles";
 import { Preview } from "@/components/Preview";
 import { Sidebar } from "@/components/Sidebar";
 import { Timeline } from "@/components/Timeline";
@@ -31,6 +32,7 @@ export default function App() {
   usePlayback();
   useMissingMediaWatcher();
   useLocalProxies();
+  useLocalStreamFiles();
 
   const loadIntegrations = useIntegrations((s) => s.load);
   const loadPrefs = usePrefs((s) => s.load);

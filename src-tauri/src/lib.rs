@@ -483,9 +483,14 @@ async fn ffmpeg_nvenc_available(custom_path: Option<String>) -> Result<bool, Str
                 "-f",
                 "lavfi",
                 "-i",
-                "nullsrc=s=64x64:d=0.1",
+                // NVENC rejects tiny frames ("Frame Dimension less than the
+                // minimum supported value" on e.g. RTX 50-series), so a 64x64
+                // probe reported working GPUs as unavailable.
+                "nullsrc=s=256x256:d=0.1",
                 "-frames:v",
                 "1",
+                "-pix_fmt",
+                "yuv420p",
                 "-c:v",
                 "h264_nvenc",
                 "-f",

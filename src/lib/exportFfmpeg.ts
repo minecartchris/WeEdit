@@ -348,7 +348,7 @@ function compileTimeline(input: ExportInputs, opts: ExportOptions): CompiledExpo
     // re-evaluates x/y every frame, so a keyframed text clip moves here too.
     const textTime = clipRelativeTime(tc.startSec);
     const xExpr = `(w*${pctExpr(transformTrack(tc, "xPct", 50), textTime)})-text_w/2`;
-    const yExpr = `(h*${pctExpr(transformTrack(tc, "yPct", 50), textTime)})-text_h/2`;
+    const yExpr = `(h*${pctExpr(transformTrack(tc, "yPct", 50), textTime)})${textBaselineShift(tc.text)}`;
     const fontPath = (opts.fontFile ?? windowsFontFile)(fontKeyFor(tc.fontFamily));
     const newLabel = `txt${i + 1}`;
     const baseSize = tc.fontSizePx * (opts.height / Math.max(1, project.height));
@@ -365,7 +365,7 @@ function compileTimeline(input: ExportInputs, opts: ExportOptions): CompiledExpo
         tc.startSec > 0.001 ? `,tpad=start_duration=${tc.startSec.toFixed(3)}:start_mode=clone` : "";
       parts.push(
         `color=c=black@0:s=${opts.width}x${opts.height}:r=${opts.fps}:d=${tc.durationSec.toFixed(3)},format=yuva420p,` +
-          `drawtext=fontfile='${fontPath}':text='${text}':expansion=none:x='(w-text_w)/2':y='(h-text_h)/2':fontsize=${Math.max(8, Math.round(baseSize))}:fontcolor=${colorArg}:shadowx=2:shadowy=2:shadowcolor=black@0.6` +
+          `drawtext=fontfile='${fontPath}':text='${text}':expansion=none:x='(w-text_w)/2':y='h/2${textBaselineShift(tc.text)}':fontsize=${Math.max(8, Math.round(baseSize))}:fontcolor=${colorArg}:shadowx=2:shadowy=2:shadowcolor=black@0.6` +
           `${p.filter}${delay}[tl${i + 1}]`,
         `[${lastVideoLabel}][tl${i + 1}]overlay=x='${p.overlayX}':y='${p.overlayY}':${enable}[${newLabel}]`,
       );
@@ -884,6 +884,24 @@ function perspectivePlacement(
     overlayX: `-${b}`,
     overlayY: `-${b}`,
   };
+}
+
+/**
+ * drawtext's `y` for text whose line box is centred on y = 0, the way the
+ * preview's CSS centres it (translate -50% of a line-height: normal box).
+ *
+ * drawtext's own box (`text_h`) is the ink of the glyphs actually drawn, so
+ * centring that moved text by how its ink sits in the line: a "-" (ink only
+ * mid-line) rendered ~60 px higher than the preview at large sizes (#65
+ * follow-up: the red strike-through line landed above the word). CSS puts the
+ * first baseline at centre + (ascent - descent)/2 for one line, minus half a
+ * line per extra line; drawtext places the ink top, and the baseline sits
+ * `max_glyph_a` below it.
+ */
+function textBaselineShift(text: string): string {
+  const extra = Math.max(0, (text || " ").split("\n").length - 1);
+  const lines = extra > 0 ? `-${extra}*(font_a+font_d)/2` : "";
+  return `+(font_a-font_d)/2-max_glyph_a${lines}`;
 }
 
 /** Size of the preview's text box (white-space: pre, line-height normal). */

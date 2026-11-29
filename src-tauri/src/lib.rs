@@ -217,6 +217,12 @@ fn remove_file(path: String) -> Result<(), String> {
     }
 }
 
+/// Write a small text file (the segmented export's ffmpeg concat list).
+#[tauri::command]
+fn write_text_file(path: String, contents: String) -> Result<(), String> {
+    fs::write(&path, contents).map_err(|e| format!("write failed: {e}"))
+}
+
 /// Rename / move a file (atomic finalize of a completed `.part` transfer).
 #[tauri::command]
 fn rename_path(from: String, to: String) -> Result<(), String> {
@@ -1982,6 +1988,7 @@ pub fn run() {
             read_media_block,
             append_media_block,
             remove_file,
+            write_text_file,
             rename_path,
             list_directory,
             smb_authenticate,

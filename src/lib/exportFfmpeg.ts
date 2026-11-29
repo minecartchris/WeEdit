@@ -4,8 +4,9 @@
 // drawn on top via `drawtext`, audio mixed via `amix`. Multi-track video
 // audio respects per-media mute state.
 //
-// All `-i` inputs are added once per unique source path (videos, image files,
-// audio files, and extracted per-stream audio for multi-track video media).
+// Images, audio files and extracted per-stream audio are added once per unique
+// source path. Each video clip gets its own `-i` that seeks straight to the
+// clip (see `ensureClipInput`).
 
 import type {
   AudioTrackInfo,
@@ -40,12 +41,50 @@ export interface ExportOptions {
   fontFile?: (key: FontKey) => string;
   /** libx264 speed preset; the browser export uses a faster one. Default "medium". */
   x264Preset?: string;
+  /**
+   * Decode video clips on the NVIDIA GPU (`-hwaccel cuda`) and resize them
+   * there. A source the GPU can't handle fails the run; the segmented export
+   * retries that chunk with this off.
+   */
+  gpuDecode?: boolean;
+  /** Which streams to render (default both). */
+  streams?: "both" | "video" | "audio";
+  /** Length of the render; defaults to the end of the last clip. */
+  durationSec?: number;
+  /**
+   * One input per source file, cut with `trim` (decodes from the file's
+   * start), instead of one seeked input per clip. Slower, but a single
+   * decoder per file: the browser export runs in a few GB of wasm memory and
+   * can't hold a decoder for every clip.
+   */
+  shareInputs?: boolean;
+  /**
+   * Audio codec. "pcm" (with a `.wav` output) is for export chunks:
+   * lossless, sample-exact chunks that join without gaps and are encoded to
+   * AAC once. Default "aac".
+   */
+  audioCodec?: "aac" | "pcm";
+  /** Always output an audio stream (silence when nothing plays), so every chunk has one. */
+  forceAudio?: boolean;
 }
 
 export interface CompiledExport {
   args: string[];
   totalDurationSec: number;
+  /** False when nothing on the timeline makes sound. */
+  hasAudio: boolean;
 }
+
+/**
+ * Most clip inputs decoded on the GPU in one ffmpeg run. Every decoder opens
+ * when the run starts and each NVDEC session holds its own frame pool in VRAM
+ * (~100 MB at 1080p), so a long, busy graph could otherwise fill an 8 GB card.
+ * Any further clips decode on the CPU.
+ */
+const GPU_DECODE_MAX_INPUTS = 8;
+
+/** Widest source range one shared audio input covers (see the audio mix). */
+const AUDIO_GROUP_SPAN_SEC = 120;
 
 export interface ExportInputs {
   project: ProjectMeta;
@@ -59,7 +98,9 @@ const MIN_ENCODABLE_DUR = 0.05;
 export function compileExport(input: ExportInputs, opts: ExportOptions): CompiledExport {
   const pa = input.project.width / Math.max(1, input.project.height);
   const oa = opts.width / Math.max(1, opts.height);
-  if (opts.reframe !== "fill" || Math.abs(pa - oa) < 0.01) return compileTimeline(input, opts);
+  if (opts.reframe !== "fill" || opts.streams === "audio" || Math.abs(pa - oa) < 0.01) {
+    return compileTimeline(input, opts);
+  }
 
   // Fill: compose on a canvas with the PROJECT's shape that covers the output,
   // then crop the output out of it at the chosen focus.
@@ -85,13 +126,15 @@ export function compileExport(input: ExportInputs, opts: ExportOptions): Compile
 function compileTimeline(input: ExportInputs, opts: ExportOptions): CompiledExport {
   const { project, tracks, clips, media } = input;
 
-  const totalDur = computeTotalDuration(clips);
+  const wantAudio = opts.streams !== "video";
+  const wantVideo = opts.streams !== "audio";
+  const totalDur = opts.durationSec ?? computeTotalDuration(clips);
   if (totalDur < MIN_ENCODABLE_DUR) {
     throw new Error("Timeline is empty — drop a clip onto a track first.");
   }
 
   // ── 1. Collect inputs. Each unique source path becomes one `-i`. ──
-  const inputPaths: string[] = [];
+  const inputs: Array<{ path: string; pre: string[] }> = [];
   const mediaSrcInput = new Map<string, number>(); // mediaId → -i index (the video / image / audio file)
   const audioTrackInput = new Map<string, number>(); // `${mediaId}:${trackIndex}` → -i index
 
@@ -102,14 +145,65 @@ function compileTimeline(input: ExportInputs, opts: ExportOptions): CompiledExpo
         `"${m.name}" is still downloading at full quality from your collaborator — you're editing on a low-quality preview copy. Export once the download finishes.`,
       );
     }
-    mediaSrcInput.set(m.id, inputPaths.length);
-    inputPaths.push(m.src);
+    mediaSrcInput.set(m.id, inputs.length);
+    inputs.push({ path: m.src, pre: [] });
   };
   const ensureTrackInput = (m: MediaItem, t: AudioTrackInfo) => {
     const key = `${m.id}:${t.index}`;
     if (audioTrackInput.has(key)) return;
-    audioTrackInput.set(key, inputPaths.length);
-    inputPaths.push(t.filepath);
+    audioTrackInput.set(key, inputs.length);
+    inputs.push({ path: t.filepath, pre: [] });
+  };
+
+  // One input per video clip, opened at the clip's source in-point with `-ss`
+  // and cut to its length with `-t`. Sharing one input per file and cutting
+  // with `trim=start=` instead meant ffmpeg decoded every frame from the start
+  // of the file and threw away everything outside the clips: a 33-minute edit
+  // of a 2.6-hour stream VOD decoded all 2.6 hours on the CPU, which kept the
+  // export slow and left NVENC waiting for frames. Input seeking jumps to the
+  // nearest keyframe and decodes only from there.
+  // Keyed by source range, so clips showing the same range (a duplicated
+  // layer, say) share one decoder.
+  const clipInput = new Map<string, number>(); // `${mediaId}|${in}|${span}` → -i index
+  const gpuFramesInputs = new Set<number>(); // inputs whose frames stay in GPU memory
+  let gpuInputs = 0;
+  const seekedInputs = new Set<number>();
+  const ensureClipInput = (clip: MediaClip, m: MediaItem, forVideo = false): number => {
+    if (opts.shareInputs) {
+      ensureSrcInput(m);
+      return mediaSrcInput.get(m.id)!;
+    }
+    const span = clip.durationSec * (clip.speed ?? 1);
+    const key = `${m.id}|${clip.sourceInSec.toFixed(3)}|${span.toFixed(3)}`;
+    const known = clipInput.get(key);
+    if (known !== undefined) return known;
+    if (m.srcIsProxy) {
+      throw new Error(
+        `"${m.name}" is still downloading at full quality from your collaborator — you're editing on a low-quality preview copy. Export once the download finishes.`,
+      );
+    }
+    const pre: string[] = [];
+    // Only for clips whose picture is used; ffmpeg leaves the video stream of
+    // an input used just for its audio undecoded.
+    if (opts.gpuDecode && forVideo && gpuInputs < GPU_DECODE_MAX_INPUTS) {
+      pre.push("-hwaccel", "cuda");
+      // Keep decoded frames on the GPU when the chain can resize them there
+      // (see the video composite): copying every full-size source frame into
+      // system memory was most of the export's remaining CPU time.
+      if (!cropFilterFor(clip.crop) && m.width && m.height) {
+        pre.push("-hwaccel_output_format", "cuda");
+        gpuFramesInputs.add(inputs.length);
+      }
+      gpuInputs++;
+    }
+    if (clip.sourceInSec > 0.0005) pre.push("-ss", clip.sourceInSec.toFixed(3));
+    // A little slack past the end; the exact cut is the trim in the graph.
+    pre.push("-t", (span + 0.5).toFixed(3));
+    const idx = inputs.length;
+    inputs.push({ path: m.src, pre });
+    clipInput.set(key, idx);
+    seekedInputs.add(idx);
+    return idx;
   };
 
   for (const c of Object.values(clips)) {
@@ -117,23 +211,26 @@ function compileTimeline(input: ExportInputs, opts: ExportOptions): CompiledExpo
     const mc = c as MediaClip;
     const m = media.find((mm) => mm.id === mc.mediaId);
     if (!m) continue;
-    ensureSrcInput(m);
-    if (m.kind === "video" && m.audioTracks && m.audioTracks.length > 0) {
+    if (m.kind === "image" ? wantVideo : m.kind === "audio" && wantAudio) ensureSrcInput(m);
+    // Seeked clip inputs read a video's separate audio streams straight from
+    // the file; shared inputs use the extracted per-stream files when there
+    // are any.
+    if (opts.shareInputs && wantAudio && m.kind === "video" && m.audioTracks && m.audioTracks.length > 0) {
       for (const t of m.audioTracks) if (!t.muted && t.filepath) ensureTrackInput(m, t);
     }
   }
 
   // ── 2. Video composite. ──
   const parts: string[] = [];
-  parts.push(
-    `color=c=black:s=${opts.width}x${opts.height}:d=${totalDur.toFixed(3)}:r=${opts.fps}[bg0]`,
-  );
+  if (wantVideo) {
+    parts.push(`color=c=black:s=${opts.width}x${opts.height}:d=${totalDur.toFixed(3)}:r=${opts.fps}[bg0]`);
+  }
 
-  const videoClips = collectVideoClipsByZOrder(tracks, clips, media);
+  const videoClips = wantVideo ? collectVideoClipsByZOrder(tracks, clips, media) : [];
   let bgLabel = "bg0";
   let vCounter = 0;
   for (const { clip, media: m } of videoClips) {
-    const inputIdx = mediaSrcInput.get(m.id);
+    const inputIdx = m.kind === "video" ? ensureClipInput(clip, m, true) : mediaSrcInput.get(m.id);
     if (inputIdx === undefined) continue;
     const inLabel = `[${inputIdx}:v]`;
     const prepared = `vp${vCounter++}`;
@@ -145,6 +242,8 @@ function compileTimeline(input: ExportInputs, opts: ExportOptions): CompiledExpo
     const head =
       m.kind === "image"
         ? `${inLabel}loop=loop=-1:size=1,trim=duration=${clip.durationSec.toFixed(3)}`
+        : seekedInputs.has(inputIdx)
+        ? `${inLabel}trim=duration=${sourceSpan.toFixed(3)}` // the input already starts at sourceInSec
         : `${inLabel}trim=start=${clip.sourceInSec.toFixed(3)}:duration=${sourceSpan.toFixed(3)}`;
 
     // Crop trims a percentage off each edge of the *source* frame before the
@@ -196,9 +295,14 @@ function compileTimeline(input: ExportInputs, opts: ExportOptions): CompiledExpo
     // because tpad derives the pad length from the link's frame rate, which
     // reads as 0 for sources that don't declare one (the pad would then be
     // silently dropped and the clip would render from t=0).
+    // The padding repeats the clip's first frame (`clone`, a reference, not
+    // a copy) rather than painting new transparent frames: the overlay below
+    // is disabled until the clip starts, so the pad frames are never drawn,
+    // and painting a full-size frame per output frame per waiting clip was
+    // the biggest cost in chunks with many clips (~30% of their run time).
     const delayFilter =
       clip.startSec > 0.001
-        ? `,fps=${opts.fps},tpad=start_duration=${clip.startSec.toFixed(3)}:start_mode=add:color=black@0`
+        ? `,fps=${opts.fps},tpad=start_duration=${clip.startSec.toFixed(3)}:start_mode=clone`
         : "";
 
     // `overlay` is fed the composite, so its `t` is timeline time; shift it
@@ -209,7 +313,11 @@ function compileTimeline(input: ExportInputs, opts: ExportOptions): CompiledExpo
 
     parts.push(
       `${head}${cropFilter ? `,${cropFilter}` : ""},setpts=(PTS-STARTPTS)/${speed.toFixed(6)},` +
-        `scale=${opts.width}:${opts.height}:force_original_aspect_ratio=decrease,` +
+        (gpuFramesInputs.has(inputIdx) && m.width && m.height
+          ? // Drop to the output rate and fit to the canvas on the GPU, then
+            // copy only those frames down for the CPU compositing below.
+            `fps=${opts.fps},scale_cuda=${fitDims(m.width, m.height, opts.width, opts.height)}:format=nv12,hwdownload,format=nv12,`
+          : `scale=${opts.width}:${opts.height}:force_original_aspect_ratio=decrease,`) +
         `pad=${opts.width}:${opts.height}:(ow-iw)/2:(oh-ih)/2:color=black@0,` +
         `format=yuva420p` +
         `${opacityFilter}${zoomFilter}${rotateFilter}${delayFilter}` +
@@ -224,7 +332,9 @@ function compileTimeline(input: ExportInputs, opts: ExportOptions): CompiledExpo
   }
 
   // ── 3. Text overlays drawn on top of the video composite. ──
-  const textClips: TextClip[] = (Object.values(clips).filter((c) => c.kind === "text") as TextClip[]).sort(
+  const textClips: TextClip[] = (
+    wantVideo ? (Object.values(clips).filter((c) => c.kind === "text") as TextClip[]) : []
+  ).sort(
     (a, b) => a.startSec - b.startSec,
   );
   let lastVideoLabel = bgLabel;
@@ -261,14 +371,75 @@ function compileTimeline(input: ExportInputs, opts: ExportOptions): CompiledExpo
   });
 
   // ── 4. Audio mix. ──
-  const audioOutLabel = compileAudio({
+  // A video's sound is read through audio-only inputs shared by every clip
+  // whose source range lies close to the others' (one seek, one demuxer):
+  // VOD audio tracks are usually cut separately from the picture, and an
+  // input per clip on a long MP4 cost ~80 MB of sample index each. Audio
+  // frames are small, so clips waiting on a shared input buffer little.
+  const audioAt = new Map<string, { idx: number; startSec: number }>(); // clip id → input + trim start
+  if (wantAudio && !opts.shareInputs) {
+    const byMedia = new Map<string, { clip: MediaClip; m: MediaItem; from: number; to: number }[]>();
+    for (const c of Object.values(clips)) {
+      if (c.kind === "text") continue;
+      const mc = c as MediaClip;
+      const m = media.find((mm) => mm.id === mc.mediaId);
+      if (!m || !readsVideoAudio(mc, m, tracks)) continue;
+      const from = mc.sourceInSec;
+      const list = byMedia.get(m.id) ?? [];
+      list.push({ clip: mc, m, from, to: from + mc.durationSec * (mc.speed ?? 1) });
+      byMedia.set(m.id, list);
+    }
+    for (const list of byMedia.values()) {
+      list.sort((a, b) => a.from - b.from);
+      let group: typeof list = [];
+      const flush = () => {
+        if (group.length === 0) return;
+        const start = group[0].from;
+        const end = Math.max(...group.map((g) => g.to));
+        const pre: string[] = [];
+        if (start > 0.0005) pre.push("-ss", start.toFixed(3));
+        pre.push("-t", (end - start + 0.5).toFixed(3));
+        const idx = inputs.length;
+        inputs.push({ path: group[0].m.src, pre });
+        for (const g of group) audioAt.set(g.clip.id, { idx, startSec: g.from - start });
+        group = [];
+      };
+      for (const r of list) {
+        if (group.length > 0 && r.to - group[0].from > AUDIO_GROUP_SPAN_SEC) flush();
+        group.push(r);
+      }
+      flush();
+    }
+  }
+  let audioOutLabel = !wantAudio ? null : compileAudio({
     tracks,
     clips,
     media,
     parts,
     mediaSrcInput,
     audioTrackInput,
+    clipAudio: (clip) => {
+      const grouped = audioAt.get(clip.id);
+      if (grouped) return grouped;
+      const m = media.find((mm) => mm.id === clip.mediaId);
+      if (!m) return undefined;
+      const idx = ensureClipInput(clip, m);
+      return { idx, startSec: seekedInputs.has(idx) ? 0 : clip.sourceInSec };
+    },
   });
+
+  if (wantAudio && opts.durationSec !== undefined) {
+    // A fixed-length render (an export chunk) needs audio exactly that long,
+    // so the chunks join back to back with no gap or overlap.
+    const d = opts.durationSec.toFixed(6);
+    if (audioOutLabel) {
+      parts.push(`${audioOutLabel}apad=whole_dur=${d}[apadded]`);
+      audioOutLabel = "[apadded]";
+    } else if (opts.forceAudio) {
+      parts.push(`anullsrc=r=${AUDIO_RATE}:cl=stereo:d=${d}[asilent]`);
+      audioOutLabel = "[asilent]";
+    }
+  }
 
   // ── 5. Codec + container args. ──
   const videoCodecArgs =
@@ -276,11 +447,19 @@ function compileTimeline(input: ExportInputs, opts: ExportOptions): CompiledExpo
       ? ["-c:v", "h264_nvenc", "-preset", "p4", "-rc:v", "vbr", "-cq:v", String(opts.cq), "-b:v", "0"]
       : ["-c:v", "libx264", "-preset", opts.x264Preset ?? "medium", "-crf", String(opts.cq)];
 
-  const audioCodecArgs = ["-c:a", "aac", "-b:a", `${opts.audioBitrateKbps}k`];
+  const audioCodecArgs =
+    opts.audioCodec === "pcm" ? ["-c:a", "pcm_s16le"] : ["-c:a", "aac", "-b:a", `${opts.audioBitrateKbps}k`];
 
   const args: string[] = [];
-  for (const path of inputPaths) {
-    args.push("-i", path);
+  for (const input of inputs) {
+    args.push(...input.pre, "-i", input.path);
+  }
+  if (!wantVideo) {
+    if (!audioOutLabel) return { args: [], totalDurationSec: totalDur, hasAudio: false };
+    args.push("-filter_complex", parts.join(";"), "-map", audioOutLabel, ...audioCodecArgs, "-vn");
+    if (opts.durationSec !== undefined) args.push("-t", totalDur.toFixed(6));
+    args.push("-y", opts.outputPath);
+    return { args, totalDurationSec: totalDur, hasAudio: true };
   }
   args.push("-filter_complex", parts.join(";"));
   args.push("-map", `[${lastVideoLabel}]`);
@@ -293,10 +472,14 @@ function compileTimeline(input: ExportInputs, opts: ExportOptions): CompiledExpo
   args.push(...videoCodecArgs);
   args.push("-r", String(opts.fps));
   args.push("-pix_fmt", "yuv420p");
-  args.push("-movflags", "+faststart");
+  if (opts.durationSec !== undefined) args.push("-t", totalDur.toFixed(6));
+  // Not for chunks (fixed length): they're joined, and the rewrite costs time.
+  if (opts.durationSec === undefined && /\.(mp4|m4v|mov)$/i.test(opts.outputPath)) {
+    args.push("-movflags", "+faststart");
+  }
   args.push("-y", opts.outputPath);
 
-  return { args, totalDurationSec: totalDur };
+  return { args, totalDurationSec: totalDur, hasAudio: audioOutLabel !== null };
 }
 
 // ── Audio compiler ──
@@ -345,10 +528,12 @@ interface AudioCompileCtx {
   parts: string[];
   mediaSrcInput: Map<string, number>;
   audioTrackInput: Map<string, number>;
+  /** Where a video clip's sound is read from: an input, and the trim start within it. */
+  clipAudio: (clip: MediaClip) => { idx: number; startSec: number } | undefined;
 }
 
 function compileAudio(ctx: AudioCompileCtx): string | null {
-  const { tracks, clips, media, parts, mediaSrcInput, audioTrackInput } = ctx;
+  const { tracks, clips, media, parts, mediaSrcInput, audioTrackInput, clipAudio } = ctx;
   const audioOutLabels: string[] = [];
   let counter = 0;
   const next = (p: string) => `${p}${counter++}`;
@@ -379,9 +564,10 @@ function compileAudio(ctx: AudioCompileCtx): string | null {
         : pitchPreserved
         ? atempoChain(speed)
         : `asetrate=${Math.round(AUDIO_RATE * speed)},aresample=${AUDIO_RATE}`;
-    const trim =
-      `atrim=start=${mc.sourceInSec.toFixed(3)}:duration=${(mc.durationSec * speed).toFixed(3)},asetpts=PTS-STARTPTS` +
-      (speedFilter ? `,${speedFilter}` : "");
+    const retime = `asetpts=PTS-STARTPTS` + (speedFilter ? `,${speedFilter}` : "");
+    const span = (mc.durationSec * speed).toFixed(3);
+    const trimFrom = (start: number) => `atrim=start=${start.toFixed(3)}:duration=${span},${retime}`;
+    const trim = trimFrom(mc.sourceInSec);
     // Volume keyframes animate the same way the transform ones do. `t` inside
     // this filter is clip-relative: the atrim/asetpts above zeroed the PTS, and
     // the timeline delay is added afterwards by placeOnTimeline.
@@ -405,15 +591,21 @@ function compileAudio(ctx: AudioCompileCtx): string | null {
     // m.kind === "video"
     if (m.audioTracks && m.audioTracks.length > 0) {
       const clipMuted = mc.mutedTracks ?? [];
-      const live = m.audioTracks.filter((t) => !t.muted && t.filepath && !clipMuted.includes(t.index));
+      // Every stream plays, whether or not it was extracted to its own file:
+      // in a collaboration only the peer who imported the video has those
+      // files (paths are local), so requiring them silently dropped the
+      // stream's audio from everyone else's exports.
+      const live = m.audioTracks.filter((t) => !t.muted && !clipMuted.includes(t.index));
       if (live.length === 0) continue; // all tracks muted on this clip/media
 
       const perTrack: string[] = [];
       for (const t of live) {
-        const inputIdx = audioTrackInput.get(`${m.id}:${t.index}`);
-        if (inputIdx === undefined) continue;
         const trimmed = next("at");
-        parts.push(`[${inputIdx}:a]${trim}[${trimmed}]`);
+        const fileIdx = audioTrackInput.get(`${m.id}:${t.index}`);
+        const src = fileIdx === undefined ? clipAudio(mc) : undefined;
+        if (fileIdx !== undefined) parts.push(`[${fileIdx}:a]${trim}[${trimmed}]`);
+        else if (src) parts.push(`[${src.idx}:a:${t.index}]${trimFrom(src.startSec)}[${trimmed}]`);
+        else continue;
         perTrack.push(`[${trimmed}]`);
       }
       if (perTrack.length === 0) continue;
@@ -433,10 +625,10 @@ function compileAudio(ctx: AudioCompileCtx): string | null {
       audioOutLabels.push(`[${placeOnTimeline(parts, out, startSec, next)}]`);
     } else {
       // Single-track muxed audio from the video file itself
-      const inputIdx = mediaSrcInput.get(m.id);
-      if (inputIdx === undefined) continue;
+      const src = clipAudio(mc);
+      if (src === undefined) continue;
       const out = next("ac");
-      parts.push(`[${inputIdx}:a]${trim},${volume},${AUDIO_FORMAT}[${out}]`);
+      parts.push(`[${src.idx}:a]${trimFrom(src.startSec)},${volume},${AUDIO_FORMAT}[${out}]`);
       audioOutLabels.push(`[${placeOnTimeline(parts, out, startSec, next)}]`);
     }
   }
@@ -649,6 +841,26 @@ function computeTotalDuration(clips: Record<string, Clip>): number {
 interface OrderedVideoClip {
   clip: MediaClip;
   media: MediaItem;
+}
+
+/** Whether a clip of a video plays any of that video's sound (mirrors compileAudio's skips). */
+function readsVideoAudio(mc: MediaClip, m: MediaItem, tracks: Track[]): boolean {
+  if (m.kind !== "video") return false;
+  const track = tracks.find((t) => t.id === mc.trackId);
+  if (track?.muted) return false;
+  if ((mc.volumeKeyframes?.length ?? 0) === 0 && mc.volume * (track?.volume ?? 1) <= 0) return false;
+  if (m.audioTracks && m.audioTracks.length > 0) {
+    const muted = mc.mutedTracks ?? [];
+    return m.audioTracks.some((t) => !t.muted && !muted.includes(t.index));
+  }
+  return true;
+}
+
+/** `w:h` of a `src` frame fitted inside `dst` (aspect kept, even sizes). */
+function fitDims(srcW: number, srcH: number, dstW: number, dstH: number): string {
+  const k = Math.min(dstW / srcW, dstH / srcH);
+  const even = (n: number) => Math.max(2, Math.floor(n / 2) * 2);
+  return `${even(Math.min(dstW, srcW * k + 0.5))}:${even(Math.min(dstH, srcH * k + 0.5))}`;
 }
 
 function collectVideoClipsByZOrder(

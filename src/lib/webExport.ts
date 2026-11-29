@@ -93,6 +93,7 @@ export async function runWebExport(
     ...opts,
     outputPath: outPath,
     videoCodec: "libx264",
+    shareInputs: true,
     // "veryfast" is ~3x quicker than "medium" for a slightly bigger file —
     // the right trade when the encoder is WebAssembly.
     x264Preset: "veryfast",
@@ -109,9 +110,17 @@ export async function runWebExport(
   }
   const args = [...compiled.args];
   const blobs: Array<{ name: string; data: Blob }> = [];
+  // Each clip of a video is its own seeked `-i`, so one source can appear many
+  // times; mount it once.
+  const mountedBySrc = new Map<string, string>();
   for (let i = 0; i < args.length - 1; i++) {
     if (args[i] !== "-i") continue;
     const src = args[i + 1];
+    const mounted = mountedBySrc.get(src);
+    if (mounted) {
+      args[i + 1] = mounted;
+      continue;
+    }
     const res = await fetch(src).catch(() => null);
     if (!res || !res.ok) {
       throw new Error(
@@ -121,6 +130,7 @@ export async function runWebExport(
     const name = `in${blobs.length}.${extOf(nameBySrc.get(src) ?? "")}`;
     blobs.push({ name, data: await res.blob() });
     args[i + 1] = `/in/${name}`;
+    mountedBySrc.set(src, args[i + 1]);
   }
 
   const logTail: string[] = [];

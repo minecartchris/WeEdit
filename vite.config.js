@@ -18,6 +18,11 @@ export default defineConfig({
             "@": path.resolve(__dirname, "src"),
         },
     },
+    // false here, true in vite.web.config: browser-only code (the ffmpeg.wasm
+    // export and its 32 MB core) is dropped from the desktop bundle.
+    define: { __WEB_BUILD__: "false" },
+    // ffmpeg.wasm starts its own worker; pre-bundling breaks that worker's URL.
+    optimizeDeps: { exclude: ["@ffmpeg/ffmpeg", "@ffmpeg/util"] },
     // Prevent Vite from obscuring Rust errors in the terminal
     clearScreen: false,
     server: {

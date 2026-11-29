@@ -15,6 +15,9 @@ export default mergeConfig(
   base,
   defineConfig({
     base: "/editor/",
+    define: { __WEB_BUILD__: "true" },
+    // ffmpeg.wasm's worker is an ES module.
+    worker: { format: "es" },
     build: {
       outDir: "dist-web",
       emptyOutDir: true,

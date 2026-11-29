@@ -72,8 +72,8 @@ export function WebBanner() {
     <div className="shrink-0 flex items-center gap-3 px-4 py-1.5 bg-we-teal text-white text-sm">
       <Monitor size={16} className="shrink-0 opacity-90" />
       <span className="min-w-0 truncate">
-        You're using the <strong>web preview</strong> of WeEdit. Export, VOD
-        download, NAS and saving to disk need the desktop app.
+        You're using the <strong>web preview</strong> of WeEdit. VOD download, NAS,
+        saving to disk and fast GPU export need the desktop app.
       </span>
       <a
         href={downloadUrl}

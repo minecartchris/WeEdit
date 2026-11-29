@@ -13,7 +13,7 @@ import {
   RefreshCw,
   Zap,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Modal } from "@/components/ui/Modal";
 import { RemoteExportPanel } from "@/components/RemoteExport";
 import { isWeb } from "@/lib/platform";
@@ -24,6 +24,7 @@ import {
   type VideoCodec,
 } from "@/lib/exportFfmpeg";
 import { checkFfmpeg, checkNvenc, type FfmpegCheck } from "@/lib/ffmpeg";
+import { useCollab } from "@/state/collab";
 import { useEditor } from "@/state/editor";
 import { useExports } from "@/state/exports";
 import { useIntegrations } from "@/state/integrations";
@@ -43,16 +44,54 @@ type PresetId =
   | "custom"
   | "aspect-default";
 
+// The browser export (ffmpeg.wasm) exists only in the web build, so its 32 MB
+// core never ships inside the desktop app.
+const WebExportPanel = __WEB_BUILD__ ? lazy(() => import("@/components/WebExportPanel")) : null;
+
 export function ExportModal(props: Props) {
-  // The browser editor has no ffmpeg: it asks a desktop host to export instead.
   if (isWeb()) {
     return (
       <Modal open={props.open} onClose={props.onClose} title="Export project" width="560px">
-        <RemoteExportPanel />
+        <WebExportBody />
       </Modal>
     );
   }
   return <DesktopExportModal {...props} />;
+}
+
+// Browser editor: export here with ffmpeg.wasm, or — in a collaboration with a
+// desktop host — ask the host to render it at native speed.
+function WebExportBody() {
+  const inSession = useCollab((s) => s.status === "connected");
+  const [mode, setMode] = useState<"here" | "host">("here");
+  if (!WebExportPanel) return <div className="p-5"><RemoteExportPanel /></div>;
+  return (
+    <div className="p-5 flex flex-col gap-4">
+      {inSession && (
+        <div className="flex gap-1 text-xs">
+          {(["here", "host"] as const).map((m) => (
+            <button
+              key={m}
+              onClick={() => setMode(m)}
+              className={[
+                "px-2.5 py-1 rounded",
+                mode === m ? "bg-we-teal/15 text-we-teal font-medium" : "text-we-muted hover:text-we-ink",
+              ].join(" ")}
+            >
+              {m === "here" ? "Export in this browser" : "Ask the host to export"}
+            </button>
+          ))}
+        </div>
+      )}
+      {inSession && mode === "host" ? (
+        <RemoteExportPanel />
+      ) : (
+        <Suspense fallback={<div className="text-sm text-we-muted">Loading…</div>}>
+          <WebExportPanel />
+        </Suspense>
+      )}
+    </div>
+  );
 }
 
 function DesktopExportModal({ open, onClose }: Props) {

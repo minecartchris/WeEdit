@@ -36,6 +36,10 @@ export interface ExportOptions {
   reframe?: "fit" | "fill";
   /** For "fill": which part of the frame to keep, 0 = left/top … 1 = right/bottom. */
   reframeFocus?: number;
+  /** drawtext `fontfile=` value for a font key (see `fontKeyFor`); default: Windows fonts. */
+  fontFile?: (key: FontKey) => string;
+  /** libx264 speed preset; the browser export uses a faster one. Default "medium". */
+  x264Preset?: string;
 }
 
 export interface CompiledExport {
@@ -248,7 +252,7 @@ function compileTimeline(input: ExportInputs, opts: ExportOptions): CompiledExpo
           transformTrack(tc, "scale", 1).initial,
       ),
     );
-    const fontPath = fontPathFor(tc.fontFamily);
+    const fontPath = (opts.fontFile ?? windowsFontFile)(fontKeyFor(tc.fontFamily));
     const newLabel = `txt${i + 1}`;
     parts.push(
       `[${lastVideoLabel}]drawtext=fontfile='${fontPath}':text='${text}':expansion=none:x='${xExpr}':y='${yExpr}':fontsize=${fontsize}:fontcolor=${colorArg}:shadowx=2:shadowy=2:shadowcolor=black@0.6:enable='between(t,${tc.startSec.toFixed(3)},${(tc.startSec + tc.durationSec).toFixed(3)})'[${newLabel}]`,
@@ -270,7 +274,7 @@ function compileTimeline(input: ExportInputs, opts: ExportOptions): CompiledExpo
   const videoCodecArgs =
     opts.videoCodec === "h264_nvenc"
       ? ["-c:v", "h264_nvenc", "-preset", "p4", "-rc:v", "vbr", "-cq:v", String(opts.cq), "-b:v", "0"]
-      : ["-c:v", "libx264", "-preset", "medium", "-crf", String(opts.cq)];
+      : ["-c:v", "libx264", "-preset", opts.x264Preset ?? "medium", "-crf", String(opts.cq)];
 
   const audioCodecArgs = ["-c:a", "aac", "-b:a", `${opts.audioBitrateKbps}k`];
 
@@ -693,20 +697,25 @@ function escapeDrawText(text: string): string {
     .replace(/\r?\n/g, "\n");
 }
 
-// Maps our font-family CSS strings to absolute Windows font paths. drawtext
-// can't parse CSS family stacks; it wants a `fontfile=` path. The colon in
-// `C:` needs to be escaped inside a filter argument.
-function fontPathFor(family: string): string {
+/** The fonts text clips can use, by the editor's font-family stacks. */
+export type FontKey = "arial" | "impact" | "comic" | "trebuc" | "times" | "georgia" | "cour";
+
+// drawtext can't parse CSS family stacks; it wants a `fontfile=` path.
+export function fontKeyFor(family: string): FontKey {
   const f = (family || "").toLowerCase();
-  let file: string;
-  if (f.includes("impact")) file = "impact.ttf";
-  else if (f.includes("comic")) file = "comic.ttf";
-  else if (f.includes("trebuc")) file = "trebuc.ttf";
-  else if (f.includes("times")) file = "times.ttf";
-  else if (f.includes("georgia")) file = "georgia.ttf";
-  else if (f.includes("courier")) file = "cour.ttf";
-  else file = "arial.ttf"; // Inter / Helvetica / system → Arial fallback
-  return `C\\:/Windows/Fonts/${file}`;
+  if (f.includes("impact")) return "impact";
+  if (f.includes("comic")) return "comic";
+  if (f.includes("trebuc")) return "trebuc";
+  if (f.includes("times")) return "times";
+  if (f.includes("georgia")) return "georgia";
+  if (f.includes("courier")) return "cour";
+  return "arial"; // Inter / Helvetica / system → Arial fallback
+}
+
+// Absolute Windows font path. The colon in `C:` needs to be escaped inside a
+// filter argument.
+function windowsFontFile(key: FontKey): string {
+  return `C\\:/Windows/Fonts/${key}.ttf`;
 }
 
 // ── Preset library ──

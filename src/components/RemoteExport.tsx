@@ -27,7 +27,7 @@ export function RemoteExportPanel() {
     return (
       <div className="p-5 text-sm text-we-ink flex flex-col gap-3">
         <p>
-          Exporting needs the desktop app — the browser can't run the video encoder. Two ways to get your video:
+          Exporting at full speed needs the desktop app. Two ways to get your video from there:
         </p>
         <ul className="list-disc pl-5 text-we-muted text-xs leading-6">
           <li>Download WeEdit for Windows or Linux and export there.</li>
@@ -46,7 +46,7 @@ export function RemoteExportPanel() {
   return (
     <div className="p-5 text-sm flex flex-col gap-4">
       <p className="text-xs text-we-muted leading-5">
-        The browser can't encode video, so the session host renders it on their computer and sends you the file.
+        The session host renders it on their computer at full speed and sends you the file.
         {host ? ` Your host is ${host.name}.` : " There's no desktop host in this session right now."}
       </p>
       <label className="flex flex-col gap-1">

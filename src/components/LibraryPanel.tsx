@@ -115,7 +115,12 @@ export function LibraryPanel({ category }: { category: LibraryCategory }) {
 
       {folder && (
         <nav className="shrink-0 flex items-center gap-1 px-4 py-2 text-xs border-b border-we-border overflow-x-auto">
-          <button onClick={() => setFolder("")} className="text-we-muted hover:text-we-teal shrink-0">
+          <button
+            onClick={() => setFolder("")}
+            data-library-folder=""
+            title={`Open ${meta.title} — or drop a file here to move it out of folders`}
+            className="text-we-muted hover:text-we-teal shrink-0 rounded px-1 -mx-1 data-[drop-hover]:ring-2 data-[drop-hover]:ring-we-teal data-[drop-hover]:text-we-teal"
+          >
             {meta.title}
           </button>
           {crumbs.map((name, i) => {
@@ -126,7 +131,8 @@ export function LibraryPanel({ category }: { category: LibraryCategory }) {
                 <ChevronRight className="w-3 h-3 text-we-muted" />
                 <button
                   onClick={() => setFolder(path)}
-                  className={last ? "text-we-ink font-medium" : "text-we-muted hover:text-we-teal"}
+                  data-library-folder={path}
+                  className={`rounded px-1 -mx-1 data-[drop-hover]:ring-2 data-[drop-hover]:ring-we-teal ${last ? "text-we-ink font-medium" : "text-we-muted hover:text-we-teal"}`}
                 >
                   {name}
                 </button>
@@ -156,7 +162,7 @@ export function LibraryPanel({ category }: { category: LibraryCategory }) {
           <EmptyLibrary blurb={meta.blurb} onAdd={onAdd} />
         ) : empty ? (
           <div className="text-sm text-we-muted text-center py-10">
-            This folder is empty. Add files here, or right-click a file and choose “Move to”.
+            This folder is empty. Add files here, or drag a file onto a folder (or right-click it → Move to).
           </div>
         ) : (
           <LibraryGrid>
@@ -238,8 +244,9 @@ function FolderCard({
   const name = path.slice(path.lastIndexOf("/") + 1);
   return (
     <div
-      className="group select-none rounded-lg border border-we-border overflow-hidden bg-we-panel hover:shadow-md hover:border-we-teal/60 transition cursor-pointer"
-      title={`${name} — double-click to open, right-click for options`}
+      data-library-folder={path}
+      className="group select-none rounded-lg border border-we-border overflow-hidden bg-we-panel hover:shadow-md hover:border-we-teal/60 transition cursor-pointer data-[drop-hover]:ring-2 data-[drop-hover]:ring-we-teal data-[drop-hover]:border-we-teal"
+      title={`${name} — click to open, drop files on it to move them in, right-click for options`}
       onDoubleClick={onOpen}
       onClick={(e) => {
         if (e.detail === 1 && !renaming) onOpen();
@@ -303,6 +310,9 @@ function LibraryCard({ item, folders }: { item: LibraryItem; folders: string[] }
         useEditor.getState().addMedia(fresh);
         return fresh;
       },
+      dropOnFolder: (path) => {
+        if (path !== here) moveItem(item.id, path);
+      },
     });
   };
 
@@ -321,7 +331,7 @@ function LibraryCard({ item, folders }: { item: LibraryItem; folders: string[] }
   return (
     <div
       className="group select-none rounded-lg border border-we-border overflow-hidden bg-we-panel hover:shadow-md transition-shadow cursor-grab active:cursor-grabbing"
-      title={`${media.name} — drag to a track, or double-click to add at playhead`}
+      title={`${media.name} — drag to a track or onto a folder, or double-click to add at playhead`}
       onMouseDown={(e) => {
         if (e.button === 0) onDragStart(e);
       }}

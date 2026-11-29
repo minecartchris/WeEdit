@@ -21,6 +21,11 @@ export interface DragSource {
   label: string;
   /** Returns the MediaItem to drop. Null = cancel (e.g. import failed). */
   resolve(): Promise<MediaItem | null>;
+  /**
+   * Library items only: dropped on an element marked `data-library-folder`
+   * (a folder card, or a breadcrumb; "" is the top level).
+   */
+  dropOnFolder?(path: string): void;
 }
 
 interface PendingDrag {
@@ -36,6 +41,7 @@ interface ActiveDrag {
 let pending: PendingDrag | null = null;
 let active: ActiveDrag | null = null;
 let ghost: HTMLDivElement | null = null;
+let hoverFolder: HTMLElement | null = null;
 
 // ── Public starters ─────────────────────────────────────────────────────────
 
@@ -96,6 +102,7 @@ function onMove(e: MouseEvent) {
   }
   if (active) {
     positionGhost(e.clientX, e.clientY);
+    setHoverFolder(active.source.dropOnFolder ? findFolderAt(e.clientX, e.clientY) : null);
     const lane = findLaneAt(e.clientX, e.clientY);
     useEditor.getState().setHoverTrackId(lane?.trackId ?? null);
   }
@@ -113,8 +120,14 @@ function onUp(e: MouseEvent) {
   }
 
   const session = active;
+  const folderEl = session.source.dropOnFolder ? findFolderAt(e.clientX, e.clientY) : null;
   cleanupGhostAndState();
   detach();
+
+  if (folderEl && session.source.dropOnFolder) {
+    session.source.dropOnFolder(folderEl.dataset.libraryFolder ?? "");
+    return;
+  }
 
   const lane = findLaneAt(e.clientX, e.clientY);
   if (!lane) return;
@@ -182,7 +195,7 @@ function positionGhost(x: number, y: number) {
   ghost.style.top = `${y + 14}px`;
 }
 
-function findLaneAt(x: number, y: number): { el: HTMLElement; trackId: string } | null {
+function hitTest(x: number, y: number): Element | null {
   let prevDisplay: string | undefined;
   if (ghost) {
     prevDisplay = ghost.style.display;
@@ -190,7 +203,22 @@ function findLaneAt(x: number, y: number): { el: HTMLElement; trackId: string } 
   }
   const hit = document.elementFromPoint(x, y);
   if (ghost) ghost.style.display = prevDisplay ?? "";
+  return hit;
+}
 
+function findFolderAt(x: number, y: number): HTMLElement | null {
+  return (hitTest(x, y) as HTMLElement | null)?.closest<HTMLElement>("[data-library-folder]") ?? null;
+}
+
+function setHoverFolder(el: HTMLElement | null) {
+  if (el === hoverFolder) return;
+  if (hoverFolder) hoverFolder.removeAttribute("data-drop-hover");
+  hoverFolder = el;
+  if (el) el.setAttribute("data-drop-hover", "");
+}
+
+function findLaneAt(x: number, y: number): { el: HTMLElement; trackId: string } | null {
+  const hit = hitTest(x, y);
   if (!hit) return null;
   const lane = (hit as HTMLElement).closest<HTMLElement>("[data-track-id]");
   if (!lane || !lane.dataset.trackId) return null;
@@ -202,6 +230,7 @@ function cleanupGhostAndState() {
     ghost.remove();
     ghost = null;
   }
+  setHoverFolder(null);
   active = null;
   useEditor.getState().endDragSession();
   useEditor.getState().setHoverTrackId(null);

@@ -40,7 +40,7 @@ echo "==> Deploying server to ${APP_DIR}"
 id -u "$SERVICE_USER" >/dev/null 2>&1 || \
   useradd --system --no-create-home --shell /usr/sbin/nologin "$SERVICE_USER"
 mkdir -p "$APP_DIR"
-cp "$SRC_DIR/signaling.mjs" "$SRC_DIR/package.json" "$APP_DIR/"
+cp "$SRC_DIR/signaling.mjs" "$SRC_DIR/accounts.mjs" "$SRC_DIR/package.json" "$APP_DIR/"
 ( cd "$APP_DIR" && npm install --omit=dev --silent )
 chown -R "$SERVICE_USER:$SERVICE_USER" "$APP_DIR"
 

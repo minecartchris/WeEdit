@@ -32,7 +32,7 @@ fi
 echo "==> Publishing landing page  -> $WEB_ROOT"
 mkdir -p "$WEB_ROOT"
 # Landing page static files (everything in website/ except deploy/ + README).
-for f in index.html styles.css main.js logo.png favicon.png; do
+for f in index.html account.html styles.css main.js account.js logo.png favicon.png; do
   install -D -m 0644 "$REPO_ROOT/website/$f" "$WEB_ROOT/$f"
 done
 

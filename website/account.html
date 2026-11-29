@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Your WeEdit account</title>
+    <meta name="description" content="Sign in to keep your WeEdit settings the same on every device." />
+    <link rel="icon" type="image/png" href="/favicon.png" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="nav">
+      <a class="brand" href="/">
+        <img src="/logo.png" alt="" width="28" height="28" />
+        <span>WeEdit</span>
+      </a>
+      <nav class="nav-links">
+        <a href="/">Home</a>
+        <a class="btn btn-ghost" href="/editor/">Open web editor</a>
+      </nav>
+    </header>
+
+    <main class="account-page">
+      <section class="account-card">
+        <h1>Your WeEdit account</h1>
+        <p class="muted">
+          Accounts are optional. Signing in keeps your editor settings — theme, shortcuts, notifications, layout and
+          more — the same in the desktop app on every computer and in the web editor. Your projects and media are never
+          uploaded.
+        </p>
+
+        <!-- Signed out -->
+        <div id="signed-out" hidden>
+          <div class="tabs" role="tablist">
+            <button type="button" class="tab active" data-mode="login" role="tab">Sign in</button>
+            <button type="button" class="tab" data-mode="register" role="tab">Create account</button>
+          </div>
+          <form id="auth-form" class="form" autocomplete="on">
+            <label>Username
+              <input id="username" name="username" autocomplete="username" required minlength="3" maxlength="32" />
+            </label>
+            <label>Password
+              <input id="password" name="password" type="password" autocomplete="current-password" required />
+            </label>
+            <label id="confirm-row" hidden>Confirm password
+              <input id="confirm" type="password" autocomplete="new-password" />
+            </label>
+            <p id="register-hint" class="hint" hidden>
+              Usernames are 3–32 letters, numbers, _ . or -. Passwords need 8+ characters. Accounts have no email, so
+              your password can't be reset — keep it somewhere safe.
+            </p>
+            <p id="auth-error" class="error" hidden></p>
+            <button id="auth-submit" class="btn btn-primary" type="submit">Sign in</button>
+          </form>
+        </div>
+
+        <!-- Signed in -->
+        <div id="signed-in" hidden>
+          <div class="who">
+            <div>
+              <div class="who-name" id="who-name"></div>
+              <div class="muted small" id="who-since"></div>
+            </div>
+            <button id="logout" class="btn btn-ghost" type="button">Sign out</button>
+          </div>
+          <p class="muted small">
+            You're signed in on this website and in the web editor. In the desktop app, sign in from
+            <strong>Settings → Account</strong> with the same username and password.
+          </p>
+
+          <details class="panel">
+            <summary>Change password</summary>
+            <form id="pw-form" class="form">
+              <label>Current password
+                <input id="pw-current" type="password" autocomplete="current-password" required />
+              </label>
+              <label>New password
+                <input id="pw-next" type="password" autocomplete="new-password" required minlength="8" />
+              </label>
+              <p class="hint">Your other devices will be signed out.</p>
+              <p id="pw-msg" class="error" hidden></p>
+              <button class="btn btn-ghost" type="submit">Change password</button>
+            </form>
+          </details>
+
+          <details class="panel">
+            <summary>Delete account</summary>
+            <form id="del-form" class="form">
+              <p class="hint">
+                This permanently deletes your account and the settings saved with it. The settings on your devices stay
+                as they are. This can't be undone.
+              </p>
+              <label>Password
+                <input id="del-password" type="password" autocomplete="current-password" required />
+              </label>
+              <p id="del-msg" class="error" hidden></p>
+              <button class="btn btn-danger" type="submit">Delete my account</button>
+            </form>
+          </details>
+        </div>
+      </section>
+    </main>
+
+    <script src="/account.js" defer></script>
+  </body>
+</html>

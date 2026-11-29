@@ -90,13 +90,21 @@ function bindSystemTheme(get: () => PrefsState) {
 }
 
 // Merge a prefs patch into the persisted config without clobbering other keys.
-async function persist(patch: Partial<UiPrefs>) {
-  try {
-    const cfg = await loadConfig();
-    await saveConfig({ ...cfg, ui: { ...cfg.ui, ...patch } });
-  } catch (err) {
-    console.error("Failed to persist UI prefs:", err);
-  }
+// Saves are read-modify-write on the whole config file, so two running at once
+// would each write back the other's stale copy and lose a change (several prefs
+// set together — e.g. settings arriving from sync — kept only the last one).
+// Chain them so each starts from the previous one's result.
+let persistChain: Promise<void> = Promise.resolve();
+function persist(patch: Partial<UiPrefs>): Promise<void> {
+  persistChain = persistChain.then(async () => {
+    try {
+      const cfg = await loadConfig();
+      await saveConfig({ ...cfg, ui: { ...cfg.ui, ...patch } });
+    } catch (err) {
+      console.error("Failed to persist UI prefs:", err);
+    }
+  });
+  return persistChain;
 }
 
 export const usePrefs = create<PrefsState>((set, get) => ({

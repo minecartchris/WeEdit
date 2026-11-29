@@ -262,3 +262,60 @@ h1, h2, h3 { letter-spacing: -0.02em; line-height: 1.15; }
   font-size: 0.8rem;
   opacity: 0.7;
 }
+
+/* ---- Account page ---- */
+.account-page { display: flex; justify-content: center; padding: clamp(2rem, 6vw, 4rem) 1rem; }
+.account-page section { padding: 0; }
+.account-card {
+  width: 100%;
+  max-width: 460px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 1.75rem !important;
+}
+.account-card h1 { font-size: 1.5rem; margin: 0 0 0.5rem; }
+.muted { color: var(--muted); }
+.small { font-size: 0.85rem; }
+.tabs { display: flex; gap: 0.25rem; margin: 1.25rem 0 0.75rem; }
+.tab {
+  background: none;
+  border: 0;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.9rem;
+  padding: 0.35rem 0.8rem;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.tab.active { background: rgb(38 184 200 / 0.15); color: var(--teal); font-weight: 600; }
+.form { display: flex; flex-direction: column; gap: 0.75rem; }
+.form label { display: flex; flex-direction: column; gap: 0.3rem; font-size: 0.85rem; color: var(--muted); }
+.form label[hidden], .form p[hidden] { display: none; }
+.form input {
+  font: inherit;
+  font-size: 0.95rem;
+  color: var(--ink);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.55rem 0.7rem;
+}
+.form input:focus { outline: none; border-color: var(--teal); }
+.form .btn { align-self: flex-start; cursor: pointer; font: inherit; font-weight: 600; }
+.hint { font-size: 0.8rem; color: var(--muted); margin: 0; }
+.error { font-size: 0.85rem; color: rgb(248 113 113); margin: 0; }
+.btn-danger { background: transparent; color: rgb(248 113 113); border: 1px solid rgb(248 113 113 / 0.5); }
+.btn-danger:hover { background: rgb(248 113 113 / 0.1); }
+.who {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin: 1.25rem 0 0.5rem;
+}
+.who-name { font-weight: 700; font-size: 1.1rem; }
+.who .btn { cursor: pointer; font: inherit; font-weight: 600; }
+.panel { border-top: 1px solid var(--border); padding: 0.8rem 0; }
+.panel summary { cursor: pointer; font-weight: 600; font-size: 0.95rem; }
+.panel .form { margin-top: 0.8rem; }

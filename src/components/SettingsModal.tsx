@@ -1,5 +1,6 @@
 import { Monitor, Moon, RotateCcw, Sun } from "lucide-react";
 import { useEffect, useState } from "react";
+import { AccountSection } from "@/components/AccountSection";
 import { CollabDownloadSetting } from "@/components/CollabDownloadSetting";
 import { Modal } from "@/components/ui/Modal";
 import { NOTIFY_SOUNDS, playNotifySound, requestWebNotifyPermission } from "@/lib/notify";
@@ -20,6 +21,7 @@ export function SettingsModal({ open, onClose }: Props) {
   return (
     <Modal open={open} onClose={onClose} title="Settings" width="560px">
       <div className="p-5 flex flex-col gap-7">
+        <AccountSection />
         <AppearanceSection />
         <EditorSection />
         <TimelineSection />

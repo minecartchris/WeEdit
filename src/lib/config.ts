@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { appConfigDir } from "@tauri-apps/api/path";
+import { isTauri } from "@/lib/platform";
 import type { UiPrefs } from "@/types";
 
 // App-wide config persisted to %APPDATA%/com.weedit.app/config.json on Windows
@@ -60,7 +61,21 @@ async function getConfigPath(): Promise<string> {
   return cachedPath;
 }
 
+// The browser editor has no app-data folder: keep the same config object in
+// localStorage instead, so its settings survive a reload too.
+const WEB_CONFIG_KEY = "weedit.config";
+
+function loadWebConfig(): AppConfig {
+  try {
+    const data = JSON.parse(localStorage.getItem(WEB_CONFIG_KEY) || "null") as AppConfig | null;
+    return data && data.version === 1 ? data : { version: 1 };
+  } catch {
+    return { version: 1 };
+  }
+}
+
 export async function loadConfig(): Promise<AppConfig> {
+  if (!isTauri()) return loadWebConfig();
   const path = await getConfigPath();
   try {
     const text = await invoke<string>("read_project_file", { path });
@@ -77,6 +92,14 @@ export async function loadConfig(): Promise<AppConfig> {
 }
 
 export async function saveConfig(config: AppConfig): Promise<void> {
+  if (!isTauri()) {
+    try {
+      localStorage.setItem(WEB_CONFIG_KEY, JSON.stringify({ ...loadWebConfig(), ...config, version: 1 }));
+    } catch (err) {
+      console.warn("Couldn't save settings in this browser:", err);
+    }
+    return;
+  }
   const path = await getConfigPath();
   // Merge over whatever's already on disk so partial writers don't clobber each
   // other's keys. Integrations (Twitch/NAS/recent projects) and UI prefs

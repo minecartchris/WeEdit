@@ -23,6 +23,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { WebSocketServer } from "ws";
+import { createAccounts } from "./accounts.mjs";
 
 const PORT = Number(process.env.PORT) || 4444;
 // Bind on all interfaces by default so the server is reachable on the LAN /
@@ -122,8 +123,9 @@ function sendJson(res, status, body) {
   res.writeHead(status, {
     "content-type": "application/json",
     "access-control-allow-origin": "*",
-    "access-control-allow-methods": "GET, POST, OPTIONS",
-    "access-control-allow-headers": "content-type",
+    "access-control-allow-methods": "GET, POST, PUT, OPTIONS",
+    "access-control-allow-headers": "content-type, authorization",
+    "access-control-max-age": "600",
     "cache-control": "no-store",
   });
   res.end(body == null ? "" : JSON.stringify(body));
@@ -152,8 +154,13 @@ function turnCredentials() {
   return { iceServers: [{ urls: TURN_URLS, username, credential }], ttl: TURN_TTL_S };
 }
 
-function handleApi(req, res) {
+// Optional accounts (settings sync) — see accounts.mjs.
+const accounts = createAccounts({ dataDir: DATA_DIR, sendJson, clientIp });
+
+async function handleApi(req, res) {
   if (req.method === "OPTIONS") return sendJson(res, 204, null);
+
+  if (await accounts.handle(req, res)) return;
 
   if (req.url === "/api/turn" && req.method === "GET") {
     return sendJson(res, 200, turnCredentials());
@@ -197,7 +204,10 @@ function handleApi(req, res) {
 // browser shows something friendly (the real clients connect via the WS upgrade).
 const server = http.createServer((req, res) => {
   if (req.url && req.url.startsWith("/api/")) {
-    handleApi(req, res);
+    handleApi(req, res).catch((err) => {
+      console.error("api:", err);
+      if (!res.headersSent) sendJson(res, 500, { ok: false });
+    });
     return;
   }
   if (req.url === "/health") {

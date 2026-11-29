@@ -19,6 +19,7 @@ import { useShortcuts } from "@/hooks/useShortcuts";
 import { useMissingMediaWatcher } from "@/state/missingMedia";
 import { useIntegrations } from "@/state/integrations";
 import { initInvites } from "@/lib/invites";
+import { initAccountSync } from "@/lib/account";
 import { initNotifications } from "@/lib/notify";
 import { maybeSendUsagePing } from "@/lib/usage";
 import { useLibrary } from "@/state/library";
@@ -41,6 +42,7 @@ export default function App() {
       .then(() => {
         void maybeSendUsagePing();
         initNotifications();
+        initAccountSync(); // after prefs, so a newer server copy isn't overwritten by defaults
         void initInvites(); // after prefs: joining may need the download-folder pref
       });
     void loadLibrary().catch((err) => console.error("Failed to load library:", err));

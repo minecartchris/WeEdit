@@ -23,6 +23,7 @@ import { importFile, importPath, pickMediaFiles, pickMediaFilesWeb } from "@/lib
 import { replaceMediaFile } from "@/lib/relink";
 import { useIsMediaMissing } from "@/state/missingMedia";
 import { isWeb } from "@/lib/platform";
+import { ColumnsSlider, LibraryGrid } from "@/components/LibraryGrid";
 import { useProxies } from "@/lib/proxy";
 import { formatDuration, useEditor } from "@/state/editor";
 import type { LibraryFilter, MediaItem } from "@/types";
@@ -236,7 +237,8 @@ export function MediaLibrary() {
         </Menu>
 
         <div className="ml-auto flex items-center gap-2">
-          <span className="text-sm text-we-muted">Hide used media</span>
+          <ColumnsSlider />
+          <span className="text-sm text-we-muted ml-2">Hide used media</span>
           <button
             role="switch"
             aria-checked={hideUsed}
@@ -315,11 +317,11 @@ function LibraryView({
   }
 
   return (
-    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4">
+    <LibraryGrid>
       {items.map((m) => (
         <MediaCard key={m.id} item={m} onError={onError} />
       ))}
-    </div>
+    </LibraryGrid>
   );
 }
 

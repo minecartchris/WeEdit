@@ -2,6 +2,7 @@ import { Monitor, Moon, RotateCcw, Sun } from "lucide-react";
 import { useEffect, useState } from "react";
 import { CollabDownloadSetting } from "@/components/CollabDownloadSetting";
 import { Modal } from "@/components/ui/Modal";
+import { NOTIFY_SOUNDS, playNotifySound, requestWebNotifyPermission } from "@/lib/notify";
 import { isTauri } from "@/lib/platform";
 import { SHORTCUT_COMMANDS, eventToCombo, formatCombo } from "@/lib/shortcuts";
 import { usePrefs } from "@/state/prefs";
@@ -26,6 +27,7 @@ export function SettingsModal({ open, onClose }: Props) {
         <PlaybackSection />
         <CaptionsSection />
         <TwitchChatSection />
+        <NotificationsSection />
         <CollaborationSection />
         <PrivacySection />
         <ShortcutsSection />
@@ -356,6 +358,94 @@ function TwitchChatSection() {
             Reset
           </button>
         )}
+      </div>
+    </Section>
+  );
+}
+
+function NotificationsSection() {
+  const chat = usePrefs((s) => s.notifyChat);
+  const exp = usePrefs((s) => s.notifyExport);
+  const sound = usePrefs((s) => s.notifySound);
+  const soundPath = usePrefs((s) => s.notifySoundPath);
+  const volume = usePrefs((s) => s.notifyVolume);
+  const setPref = usePrefs((s) => s.setPref);
+  const sounds = isTauri() ? NOTIFY_SOUNDS : NOTIFY_SOUNDS.filter((s) => s.id !== "custom");
+  const turnOn = (key: "notifyChat" | "notifyExport", v: boolean) => {
+    setPref(key, v);
+    if (v) void requestWebNotifyPermission();
+  };
+  const pickSound = async () => {
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const picked = await open({
+      multiple: false,
+      title: "Choose a notification sound",
+      filters: [{ name: "Audio", extensions: ["mp3", "wav", "ogg", "m4a", "flac"] }],
+    });
+    const p = Array.isArray(picked) ? picked[0] : picked;
+    if (p) {
+      setPref("notifySoundPath", p);
+      setPref("notifySound", "custom");
+      void playNotifySound("custom", volume, p);
+    }
+  };
+  return (
+    <Section
+      title="Notifications"
+      hint="Plays a sound, and shows a system notification when WeEdit isn't the window you're using."
+    >
+      <div className="flex flex-col divide-y divide-we-border rounded-lg border border-we-border overflow-hidden">
+        <Row label="Chat messages" hint="When someone in your collaboration sends a message.">
+          <Toggle on={chat} onChange={(v) => turnOn("notifyChat", v)} />
+        </Row>
+        <Row label="Exports" hint="When an export finishes or fails.">
+          <Toggle on={exp} onChange={(v) => turnOn("notifyExport", v)} />
+        </Row>
+        <Row label="Sound">
+          <div className="flex items-center gap-2">
+            <select
+              value={sound}
+              onChange={(e) => {
+                const v = e.target.value as typeof sound;
+                if (v === "custom" && !soundPath) {
+                  void pickSound();
+                  return;
+                }
+                setPref("notifySound", v);
+                void playNotifySound(v, volume, soundPath);
+              }}
+              className="we-input text-xs py-1"
+            >
+              {sounds.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.label}
+                </option>
+              ))}
+            </select>
+            <button onClick={() => void playNotifySound()} className="we-btn text-xs py-1">
+              Test
+            </button>
+          </div>
+        </Row>
+        {sound === "custom" && isTauri() && (
+          <Row label="Sound file" hint={soundPath ?? "None chosen"}>
+            <button onClick={() => void pickSound()} className="we-btn text-xs py-1 shrink-0">
+              Choose…
+            </button>
+          </Row>
+        )}
+        <Row label="Volume">
+          <input
+            type="range"
+            min={0}
+            max={1}
+            step={0.05}
+            value={volume}
+            onChange={(e) => setPref("notifyVolume", Number(e.target.value))}
+            onPointerUp={() => void playNotifySound()}
+            className="w-32 accent-we-teal"
+          />
+        </Row>
       </div>
     </Section>
   );

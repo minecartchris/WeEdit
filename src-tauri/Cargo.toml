@@ -41,6 +41,7 @@ base64 = "0.22"
 # (miniz_oxide) so no C toolchain is needed; the sender skips it when a block
 # doesn't shrink, which is the common case for already-compressed video.
 flate2 = "1"
+tauri-plugin-notification = "2"
 
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }

@@ -19,6 +19,7 @@ import { useShortcuts } from "@/hooks/useShortcuts";
 import { useMissingMediaWatcher } from "@/state/missingMedia";
 import { useIntegrations } from "@/state/integrations";
 import { initInvites } from "@/lib/invites";
+import { initNotifications } from "@/lib/notify";
 import { maybeSendUsagePing } from "@/lib/usage";
 import { useLibrary } from "@/state/library";
 import { usePrefs } from "@/state/prefs";
@@ -39,6 +40,7 @@ export default function App() {
       // After prefs, so a user who opted out is never counted.
       .then(() => {
         void maybeSendUsagePing();
+        initNotifications();
         void initInvites(); // after prefs: joining may need the download-folder pref
       });
     void loadLibrary().catch((err) => console.error("Failed to load library:", err));

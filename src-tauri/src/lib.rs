@@ -987,6 +987,21 @@ fn find_windows_tool(exe: &str, extra_dirs: &[&str]) -> Option<String> {
         .map(|p| p.to_string_lossy().to_string())
 }
 
+// ── Desktop notifications (#62) ──
+
+/// Show a system notification. It's silent on purpose: the frontend plays the
+/// sound the user picked in Settings, so there is never a double chime.
+#[tauri::command]
+fn os_notify(app: tauri::AppHandle, title: String, body: String) -> Result<(), String> {
+    use tauri_plugin_notification::NotificationExt;
+    app.notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show()
+        .map_err(|e| e.to_string())
+}
+
 // ── Auto-captions (whisper.cpp) ──
 
 /// whisper.cpp's CLI: a configured path, else the usual names on PATH.
@@ -1951,6 +1966,7 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             read_project_file,
             write_project_file,
@@ -1981,6 +1997,7 @@ pub fn run() {
             twitch_downloader_check,
             twitch_chat_download,
             twitch_chat_render,
+            os_notify,
         ])
         .setup(|app| {
             // Locate bundled ffmpeg / ffprobe (shipped via bundle.resources).

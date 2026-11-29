@@ -13,6 +13,7 @@ import {
   isVisualTrack,
   resolveTransform,
   resolveVolume,
+  splitKeyframes,
   uniqueTrackName,
 } from "@/lib/clips";
 import type {
@@ -678,25 +679,23 @@ export const useEditor = create<EditorState>((set, get) => ({
       }
       if (merged.length === 0) return s;
 
-      const shiftKeys = <K extends { tSec: number }>(keys: K[] | undefined, by: number) =>
-        keys?.map((k) => ({ ...k, tSec: k.tSec - by })).filter((k) => k.tSec >= 0);
       // The part of `c` that starts `off` seconds in, placed at `at`, `dur` long.
+      // Only the keyframes from `off` on come along, re-timed to the new start.
       const tail = (c: Clip, id: string, off: number, at: number, dur: number): Clip => {
         const speed = c.kind === "text" ? 1 : (c as MediaClip).speed ?? 1;
-        const out = {
+        return {
           ...c,
+          ...splitKeyframes(c, off).right,
           id,
           startSec: at,
           durationSec: dur,
           sourceInSec: c.sourceInSec + off * speed,
-          keyframes: shiftKeys(c.keyframes, off),
           transition: undefined,
         } as Clip;
-        if (c.kind !== "text") {
-          (out as MediaClip).volumeKeyframes = shiftKeys((c as MediaClip).volumeKeyframes, off);
-        }
-        return out;
       };
+      // The first `dur` seconds of `c`, with only the keyframes before the cut.
+      const head = (c: Clip, dur: number): Clip =>
+        ({ ...c, ...splitKeyframes(c, dur).left, durationSec: dur }) as Clip;
 
       const clips: Record<string, Clip> = { ...s.clips };
       const adds: Record<string, string[]> = {};
@@ -714,12 +713,12 @@ export const useEditor = create<EditorState>((set, get) => ({
           const leftDur = a - start;
           const rightDur = end - b;
           if (leftDur > EPS && rightDur > EPS) {
-            clips[c.id] = { ...c, durationSec: leftDur } as Clip;
+            clips[c.id] = head(c, leftDur);
             const id = crypto.randomUUID();
             clips[id] = tail(c, id, b - start, a, rightDur);
             (adds[c.trackId] ??= []).push(id);
           } else if (leftDur > EPS) {
-            clips[c.id] = { ...c, durationSec: leftDur } as Clip;
+            clips[c.id] = head(c, leftDur);
           } else if (rightDur > EPS) {
             clips[c.id] = tail(c, c.id, b - start, a, rightDur);
           } else {
@@ -765,10 +764,14 @@ export const useEditor = create<EditorState>((set, get) => ({
 
         // Source consumed by the left part scales with speed.
         const speed = clip.kind === "text" ? 1 : (clip as MediaClip).speed ?? 1;
-        const left = { ...clip, durationSec: offset };
+        // Each half keeps only its own keyframes (#63), so an animation before
+        // the cut doesn't replay on the right half.
+        const keys = splitKeyframes(clip, offset);
+        const left = { ...clip, ...keys.left, durationSec: offset };
         const rightId = crypto.randomUUID();
         const right = {
           ...clip,
+          ...keys.right,
           id: rightId,
           startSec: t,
           durationSec: clip.durationSec - offset,

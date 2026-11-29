@@ -6,6 +6,7 @@ import {
   ChevronDown,
   Image as ImageIcon,
   Magnet,
+  ArrowRightToLine,
   Maximize2,
   MoreVertical,
   Music,
@@ -28,7 +29,7 @@ import { CollaboratorCursors } from "@/components/CollaboratorCursors";
 import { Menu, MenuItem, MenuLabel, MenuSeparator } from "@/components/ui/Menu";
 import { MAX_VOLUME } from "@/lib/audioGain";
 import { ContextMenu, ContextMenuItem } from "@/components/ui/ContextMenu";
-import { clipEdgeAnchors, gapAt, isMediaCompatibleWithTrack, snapToAnchors } from "@/lib/clips";
+import { clipEdgeAnchors, gapAt, groupMoveWindow, isMediaCompatibleWithTrack, snapToAnchors } from "@/lib/clips";
 import { autoLabelAudioTracks } from "@/lib/trackLabels";
 import { markersToChapters } from "@/lib/shuttle";
 import { formatTimecode, useEditor } from "@/state/editor";
@@ -459,6 +460,8 @@ function TimelineToolbar({
         }
       />
 
+      <PushButtons />
+
       <div className="flex-1" />
 
       <span className="font-mono text-sm text-we-ink tabular-nums">{timecode}</span>
@@ -541,6 +544,38 @@ function MarkerMenu() {
         </>
       )}
     </Menu>
+  );
+}
+
+// Push left / right for the selection (#61) — the same action as the clip
+// context menu, one click away for fast skim-and-cut editing.
+function PushButtons() {
+  const pushClips = useEditor((s) => s.pushClips);
+  const selected = useEditor((s) => s.selectedClipIds);
+  const clips = useEditor((s) => s.clips);
+  const win = useMemo(
+    () => (selected.length ? groupMoveWindow(selected, clips) : { min: 0, max: 0 }),
+    [selected, clips],
+  );
+  const canLeft = selected.length > 0 && win.min < -1e-6;
+  const canRight = selected.length > 0 && Number.isFinite(win.max) && win.max > 1e-6;
+  return (
+    <>
+      <ToolbarButton
+        icon={ArrowLeftToLine}
+        label="Push left"
+        disabled={!canLeft}
+        onClick={() => pushClips(selected, "left")}
+        title="Slide the selected clips left until they touch the clip before them"
+      />
+      <ToolbarButton
+        icon={ArrowRightToLine}
+        label="Push right"
+        disabled={!canRight}
+        onClick={() => pushClips(selected, "right")}
+        title="Slide the selected clips right until they touch the clip after them"
+      />
+    </>
   );
 }
 

@@ -11,6 +11,7 @@ import {
   clipEdgeAnchors,
   clipNoOverlapWindow,
   groupMoveWindow,
+  shiftKeyframes,
   snapToAnchors,
   trackAcceptsClipKind,
 } from "@/lib/clips";
@@ -206,6 +207,14 @@ export function ClipBlock({ clip, pxPerSec }: ClipBlockProps) {
       durationSec: clip.durationSec,
       sourceInSec: clip.sourceInSec,
     };
+    // Trimming the head moves the clip start, so keyframes (clip-relative)
+    // shift with it to stay on the same frames of footage.
+    const initialKeys = (clip as MediaClip).keyframes;
+    const initialVolKeys = clip.kind === "text" ? undefined : (clip as MediaClip).volumeKeyframes;
+    const headKeys = (dragged: number) => ({
+      ...(initialKeys ? { keyframes: shiftKeyframes(initialKeys, dragged) } : {}),
+      ...(initialVolKeys ? { volumeKeyframes: shiftKeyframes(initialVolKeys, dragged) } : {}),
+    });
     const sourceDur =
       sourceMedia?.durationSec != null ? sourceMedia.durationSec : Infinity;
     // Speed scales how a timeline-second of trim maps onto source-seconds.
@@ -253,6 +262,7 @@ export function ClipBlock({ clip, pxPerSec }: ClipBlockProps) {
           startSec: initial.startSec,
           sourceInSec: initial.sourceInSec + dragged * speed,
           durationSec: initial.durationSec - dragged,
+          ...headKeys(dragged),
         });
         moveFollowers(-dragged);
         return;
@@ -288,6 +298,7 @@ export function ClipBlock({ clip, pxPerSec }: ClipBlockProps) {
           startSec: nextStart,
           sourceInSec: initial.sourceInSec + dragged * speed,
           durationSec: initial.durationSec - dragged,
+          ...headKeys(dragged),
         });
       } else {
         // Right edge: extend duration up to source remaining AND up to the

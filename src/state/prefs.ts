@@ -36,6 +36,12 @@ const DEFAULTS: UiPrefs = {
   whisperPath: null,
   captionLanguage: "auto",
   twitchDownloaderPath: null,
+  notifyChat: true,
+  notifyExport: true,
+  notifySound: "chime",
+  notifySoundPath: null,
+  notifyVolume: 0.7,
+  libraryColumns: 4,
 };
 
 interface PrefsState extends UiPrefs {
@@ -119,6 +125,12 @@ export const usePrefs = create<PrefsState>((set, get) => ({
         whisperPath: ui.whisperPath ?? DEFAULTS.whisperPath,
         captionLanguage: ui.captionLanguage ?? DEFAULTS.captionLanguage,
         twitchDownloaderPath: ui.twitchDownloaderPath ?? DEFAULTS.twitchDownloaderPath,
+        notifyChat: ui.notifyChat ?? DEFAULTS.notifyChat,
+        notifyExport: ui.notifyExport ?? DEFAULTS.notifyExport,
+        notifySound: ui.notifySound ?? DEFAULTS.notifySound,
+        notifySoundPath: ui.notifySoundPath ?? DEFAULTS.notifySoundPath,
+        notifyVolume: ui.notifyVolume ?? DEFAULTS.notifyVolume,
+        libraryColumns: ui.libraryColumns ?? DEFAULTS.libraryColumns,
       };
       set({ ...merged, loaded: true });
       applyTheme(merged.theme);

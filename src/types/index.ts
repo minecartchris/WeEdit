@@ -290,6 +290,18 @@ export interface UiPrefs {
   captionLanguage: string;
   /** TwitchDownloaderCLI for chat replay / chat highlights; null = look on PATH. */
   twitchDownloaderPath: string | null;
+  /** Notify (sound + system notification) for collaborators' chat messages (#62). */
+  notifyChat: boolean;
+  /** Notify when an export finishes or fails (#62). */
+  notifyExport: boolean;
+  /** Which sound notifications play: a built-in one, "custom" or "none". */
+  notifySound: "chime" | "pop" | "ding" | "bell" | "none" | "custom";
+  /** Audio file played when `notifySound` is "custom" (desktop). */
+  notifySoundPath: string | null;
+  /** Notification sound volume, 0..1. */
+  notifyVolume: number;
+  /** Cards per row in the media bin and library tabs, 2..8 (#60). */
+  libraryColumns: number;
 }
 
 /** A named point on the timeline (chapter starts, notes, highlights). */

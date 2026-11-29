@@ -415,6 +415,43 @@ export function resolveVolume(clip: MediaClip, playheadSec: number): number {
   return last.volume;
 }
 
+/** Keyframes moved `by` seconds earlier (clip-relative). Keys that land before
+ *  0 are kept: interpolation across 0 then still gives the right value at the
+ *  clip's (new) first frame. */
+export function shiftKeyframes<K extends { tSec: number }>(keys: K[] | undefined, by: number): K[] | undefined {
+  return keys?.map((k) => ({ ...k, tSec: k.tSec - by }));
+}
+
+/**
+ * Split one clip's transform + volume keyframes at `offset` seconds into it
+ * (#63). The left part keeps only the keys before the cut and the right part
+ * only the keys after it, moved so they stay on the same frames. Each side gets
+ * a key at the cut holding the value there, so a cut through the middle of an
+ * animation looks exactly as it did — nothing replays and nothing jumps.
+ */
+export function splitKeyframes(
+  clip: Clip,
+  offset: number,
+): { left: Partial<Clip>; right: Partial<Clip> } {
+  const EPS = 1e-4;
+  const at = clip.startSec + offset;
+  const left: Record<string, unknown> = {};
+  const right: Record<string, unknown> = {};
+  const kfs = (clip as MediaClip).keyframes;
+  if (kfs && kfs.length > 0) {
+    const v = resolveTransform(clip as MediaClip, at);
+    left.keyframes = [...kfs.filter((k) => k.tSec < offset - EPS), { tSec: offset, ...v }];
+    right.keyframes = [{ tSec: 0, ...v }, ...kfs.filter((k) => k.tSec > offset + EPS).map((k) => ({ ...k, tSec: k.tSec - offset }))];
+  }
+  const vks = clip.kind === "text" ? undefined : (clip as MediaClip).volumeKeyframes;
+  if (vks && vks.length > 0) {
+    const volume = resolveVolume(clip as MediaClip, at);
+    left.volumeKeyframes = [...vks.filter((k) => k.tSec < offset - EPS), { tSec: offset, volume }];
+    right.volumeKeyframes = [{ tSec: 0, volume }, ...vks.filter((k) => k.tSec > offset + EPS).map((k) => ({ ...k, tSec: k.tSec - offset }))];
+  }
+  return { left: left as Partial<Clip>, right: right as Partial<Clip> };
+}
+
 /**
  * How far a whole selection can slide along the timeline without any of its
  * clips colliding with a clip that isn't moving — the delta window for a

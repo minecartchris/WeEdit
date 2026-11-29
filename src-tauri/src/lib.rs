@@ -941,6 +941,52 @@ async fn ffmpeg_detect_silence(
     .await
 }
 
+/// Windows: look for `exe` in the PATH as it is *now* in the registry (user +
+/// machine), plus a few usual install folders. A process keeps the PATH it was
+/// started with, so a tool installed while WeEdit (or whatever launched it) was
+/// already running would otherwise stay invisible until a reboot.
+#[cfg(windows)]
+fn find_windows_tool(exe: &str, extra_dirs: &[&str]) -> Option<String> {
+    fn reg_path(key: &str) -> String {
+        command("reg")
+            .args(["query", key, "/v", "Path"])
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+            .and_then(|s| {
+                s.lines()
+                    .find(|l| l.trim_start().starts_with("Path"))
+                    .and_then(|l| l.split("REG_").nth(1))
+                    .and_then(|rest| rest.split_once("    ").map(|(_, v)| v.trim().to_string()))
+            })
+            .unwrap_or_default()
+    }
+    fn expand(s: &str) -> String {
+        let mut out = s.to_string();
+        for var in ["USERPROFILE", "LOCALAPPDATA", "APPDATA", "SystemRoot", "ProgramFiles", "ProgramData"] {
+            if let Ok(v) = std::env::var(var) {
+                out = out.replace(&format!("%{var}%"), &v);
+            }
+        }
+        out
+    }
+    let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let mut dirs: Vec<String> = extra_dirs
+        .iter()
+        .map(|d| d.replace("%LOCALAPPDATA%", &local))
+        .collect();
+    let fresh = format!(
+        "{};{}",
+        reg_path(r"HKCU\Environment"),
+        reg_path(r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment")
+    );
+    dirs.extend(fresh.split(';').map(|d| expand(d.trim())).filter(|d| !d.is_empty()));
+    dirs.into_iter()
+        .map(|d| Path::new(&d).join(exe))
+        .find(|p| p.is_file())
+        .map(|p| p.to_string_lossy().to_string())
+}
+
 // ── Auto-captions (whisper.cpp) ──
 
 /// whisper.cpp's CLI: a configured path, else the usual names on PATH.
@@ -955,6 +1001,15 @@ fn find_whisper_binary(custom: Option<&str>) -> Option<String> {
             return Some(name.to_string());
         }
         if let Some(found) = unix_tool_candidates(name) {
+            return Some(found);
+        }
+    }
+    #[cfg(windows)]
+    for exe in ["whisper-cli.exe", "whisper.exe"] {
+        if let Some(found) = find_windows_tool(
+            exe,
+            &[r"%LOCALAPPDATA%\Programs\whisper\Release", r"%LOCALAPPDATA%\Programs\whisper"],
+        ) {
             return Some(found);
         }
     }
@@ -1057,6 +1112,13 @@ fn find_twitch_downloader(custom: Option<&str>) -> Option<String> {
         if Path::new(&c).is_file() {
             return Some(c);
         }
+    }
+    #[cfg(windows)]
+    if let Some(found) = find_windows_tool(
+        "TwitchDownloaderCLI.exe",
+        &[r"%LOCALAPPDATA%\Programs\TwitchDownloaderCLI"],
+    ) {
+        return Some(found);
     }
     None
 }

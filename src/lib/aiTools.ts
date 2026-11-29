@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { appLocalDataDir } from "@tauri-apps/api/path";
+import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { create } from "zustand";
 import { useEditor } from "@/state/editor";
 import { useIntegrations } from "@/state/integrations";
@@ -169,4 +170,47 @@ export async function generateCaptions(ids: string[], onProgress?: (done: number
     }));
   useEditor.getState().insertClips(captionClips);
   return captionClips.length;
+}
+
+// ── Caption export (SRT, the format YouTube's "Upload file" takes) ───────────
+
+/** Text clips on every track named "Captions", in timeline order. */
+export function captionClips(): TextClip[] {
+  const { tracks, clips } = useEditor.getState();
+  return tracks
+    .filter((t) => t.kind === "text" && /^captions\b/i.test(t.name))
+    .flatMap((t) => t.clipIds.map((id) => clips[id]))
+    .filter((c): c is TextClip => c?.kind === "text" && !!c.text.trim())
+    .sort((a, b) => a.startSec - b.startSec);
+}
+
+function srtTime(sec: number): string {
+  const ms = Math.max(0, Math.round(sec * 1000));
+  const p = (n: number, w = 2) => String(n).padStart(w, "0");
+  return `${p(Math.floor(ms / 3600000))}:${p(Math.floor(ms / 60000) % 60)}:${p(Math.floor(ms / 1000) % 60)},${p(ms % 1000, 3)}`;
+}
+
+/** SubRip text for the given caption clips (timeline time = video time). */
+export function toSrt(list: TextClip[]): string {
+  return list
+    .map((c, i) => `${i + 1}\r\n${srtTime(c.startSec)} --> ${srtTime(c.startSec + c.durationSec)}\r\n${c.text.trim()}\r\n`)
+    .join("\r\n");
+}
+
+/**
+ * Ask where to save, then write the captions as .srt. Returns the path, or
+ * null if cancelled. Throws when the project has no captions.
+ */
+export async function saveCaptionsSrt(): Promise<string | null> {
+  const list = captionClips();
+  if (list.length === 0) throw new Error('No captions yet — generate them first (they go on a "Captions" track).');
+  const name = useEditor.getState().project.name.replace(/[\\/:*?"<>|]+/g, "_").trim() || "captions";
+  const path = await saveDialog({
+    title: "Save captions for YouTube",
+    defaultPath: `${name}.srt`,
+    filters: [{ name: "SubRip subtitles", extensions: ["srt"] }],
+  });
+  if (!path) return null;
+  await invoke("write_text_file", { path, contents: toSrt(list) });
+  return path;
 }

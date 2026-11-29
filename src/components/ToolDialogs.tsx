@@ -1,15 +1,17 @@
-import { AudioLines, Captions, Download, Loader2, MessageSquareText } from "lucide-react";
+import { AudioLines, Captions, Download, FileText, Loader2, MessageSquareText } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Modal } from "@/components/ui/Modal";
 import {
   CAPTION_MODEL_MB,
   DEFAULT_SILENCE,
   audioClips,
+  captionClips,
   captionModelReady,
   detectSilence,
   downloadCaptionModel,
   findWhisper,
   generateCaptions,
+  saveCaptionsSrt,
   useTools,
   type SilenceOptions,
 } from "@/lib/aiTools";
@@ -144,9 +146,22 @@ function CaptionsDialog() {
       .then(setWhisper)
       .catch(() => setWhisper(null));
   }, [ids]);
+  // Re-render when clips change so the export button appears right after generating.
+  useEditor((s) => s.clips);
 
   if (!ids) return null;
   const count = audioClips(ids).length;
+  const hasCaptions = captionClips().length > 0;
+
+  const exportSrt = async () => {
+    setError(null);
+    try {
+      const path = await saveCaptionsSrt();
+      if (path) setResult(`Saved ${path}. On YouTube: Subtitles → Add language → Upload file → With timing.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
 
   const getModel = async () => {
     setBusy(`Downloading the speech model (${CAPTION_MODEL_MB} MB)…`);
@@ -232,6 +247,16 @@ function CaptionsDialog() {
         {error && <p className="text-xs text-red-600 whitespace-pre-wrap">{error}</p>}
 
         <div className="flex justify-end gap-2">
+          {hasCaptions && (
+            <button
+              onClick={() => void exportSrt()}
+              disabled={!!busy}
+              className="we-btn mr-auto disabled:opacity-50"
+              title="Save every caption on the Captions track as an .srt file you can upload to YouTube"
+            >
+              <FileText className="w-4 h-4" /> Export for YouTube (.srt)
+            </button>
+          )}
           <button onClick={close} className="we-btn">
             {result ? "Done" : "Cancel"}
           </button>

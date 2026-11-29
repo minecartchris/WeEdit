@@ -1,5 +1,5 @@
-import { ArrowLeftToLine, ArrowRightToLine, AudioLines, Captions, FolderSearch, MessageSquareText, Music, Pencil, Scissors, Trash2, VolumeX } from "lucide-react";
-import { useTools } from "@/lib/aiTools";
+import { ArrowLeftToLine, ArrowRightToLine, AudioLines, Captions, FileText, FolderSearch, MessageSquareText, Music, Pencil, Scissors, Trash2, VolumeX } from "lucide-react";
+import { saveCaptionsSrt, useTools } from "@/lib/aiTools";
 import { useTwitchChatDialog } from "@/lib/twitchChat";
 import { isTauri } from "@/lib/platform";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -459,6 +459,14 @@ export function ClipBlock({ clip, pxPerSec }: ClipBlockProps) {
             </ContextMenuItem>
           )}
           <PushItems clipId={clip.id} />
+          {isTauri() && clip.kind === "text" && isCaptionTrack(clip.trackId) && (
+            <ContextMenuItem
+              icon={FileText}
+              onSelect={() => void saveCaptionsSrt().catch((e) => console.warn("Caption export failed", e))}
+            >
+              Export captions for YouTube (.srt)…
+            </ContextMenuItem>
+          )}
           {clip.kind === "video" && (
             <ContextMenuItem icon={AudioLines} onSelect={() => detachAudio(clip.id)}>
               Detach audio
@@ -495,6 +503,11 @@ export function ClipBlock({ clip, pxPerSec }: ClipBlockProps) {
 }
 
 /** The selection if this clip is part of it, else just this clip. */
+function isCaptionTrack(trackId: string): boolean {
+  const t = useEditor.getState().tracks.find((x) => x.id === trackId);
+  return !!t && t.kind === "text" && /^captions\b/i.test(t.name);
+}
+
 function toolTargets(clipId: string): string[] {
   const sel = useEditor.getState().selectedClipIds;
   return sel.includes(clipId) ? sel : [clipId];

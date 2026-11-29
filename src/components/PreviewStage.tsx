@@ -363,7 +363,7 @@ function TextLayer({ clip, playheadSec }: { clip: TextClip; playheadSec: number 
       style={{
         left: `${tf.xPct}%`,
         top: `${tf.yPct}%`,
-        transform: `perspective(1200px) translate(-50%, -50%) rotateX(${tf.tilt}deg) rotateZ(${tf.rotation}deg) scale(${tf.scale})`,
+        transform: `perspective(62.5cqw) translate(-50%, -50%) rotateX(${tf.tilt}deg) rotateZ(${tf.rotation}deg) scale(${tf.scale})`,
         transformOrigin: "center",
         fontFamily: clip.fontFamily,
         fontSize: `${(clip.fontSizePx / Math.max(1, projectHeight)) * 100}cqh`,
@@ -392,7 +392,7 @@ function transformStyle(t: ResolvedTransform): React.CSSProperties {
     top: `${t.yPct}%`,
     width: "100%",
     height: "100%",
-    transform: `perspective(1200px) translate(-50%, -50%) rotateX(${t.tilt}deg) rotateZ(${t.rotation}deg) scale(${t.scale})`,
+    transform: `perspective(62.5cqw) translate(-50%, -50%) rotateX(${t.tilt}deg) rotateZ(${t.rotation}deg) scale(${t.scale})`,
     transformOrigin: "center",
   };
 }

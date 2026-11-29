@@ -190,7 +190,7 @@ function compileTimeline(input: ExportInputs, opts: ExportOptions): CompiledExpo
       // Keep decoded frames on the GPU when the chain can resize them there
       // (see the video composite): copying every full-size source frame into
       // system memory was most of the export's remaining CPU time.
-      if (!cropFilterFor(clip.crop) && m.width && m.height) {
+      if (m.width && m.height) {
         pre.push("-hwaccel_output_format", "cuda");
         gpuFramesInputs.add(inputs.length);
       }
@@ -246,12 +246,12 @@ function compileTimeline(input: ExportInputs, opts: ExportOptions): CompiledExpo
         ? `${inLabel}trim=duration=${sourceSpan.toFixed(3)}` // the input already starts at sourceInSec
         : `${inLabel}trim=start=${clip.sourceInSec.toFixed(3)}:duration=${sourceSpan.toFixed(3)}`;
 
-    // Crop trims a percentage off each edge of the *source* frame before the
-    // aspect-fit scale below, matching the preview's clip-path (which trims the
-    // same percentage off the rendered, already-fit box — equivalent since the
-    // fit is a uniform scale). Skipped entirely when there's no crop so the
-    // filter graph for uncropped clips (the vast majority) is unchanged.
-    const cropFilter = cropFilterFor(clip.crop);
+    // Crop hides a percentage of each edge of the stage-sized box, like the
+    // preview's clip-path on the (object-contain) media element. It used to
+    // crop the source before the fit, which then blew the remaining strip up
+    // to fill the frame: a cropped image exported bigger and in the wrong
+    // place (#65).
+    const boxCrop = cropBoxFilterFor(clip.crop, opts.width, opts.height);
 
     // On-stage position/zoom/rotation. The preview positions a stage-sized box
     // at (xPct,yPct) with translate(-50%,-50%), then scales/rotates it about
@@ -261,17 +261,20 @@ function compileTimeline(input: ExportInputs, opts: ExportOptions): CompiledExpo
     // expressions center the (possibly resized) box at (xPct%, yPct%) of the
     // canvas. Every field goes through `transformTrack`, so a keyframed clip
     // animates here the way it does in the preview instead of silently
-    // falling back to the clip's (default) base transform. `tilt` is still
-    // dropped: the preview does it as a 3D rotateX under perspective, which
-    // ffmpeg's 2D filters have no equivalent for.
-    const scaleTrack = transformTrack(clip, "scale", 1);
-    const rotationTrack = transformTrack(clip, "rotation", 0);
-    const xTrack = transformTrack(clip, "xPct", 50);
-    const yTrack = transformTrack(clip, "yPct", 50);
+    // falling back to the clip's (default) base transform.
+    const tracksOf = transformTracks(clip);
+    const { scale: scaleTrack, rotation: rotationTrack, xPct: xTrack, yPct: yTrack } = tracksOf;
+    // Tilt is a 3D rotateX under perspective, which no 2D filter can do: a
+    // tilted clip gets the whole preview transform as one `perspective` warp
+    // instead (#65).
+    const tilted = isTilted(tracksOf);
     // `t` inside these two filters is the clip's own stream time — the setpts
     // above zeroes it — which is the base a keyframe's tSec is measured from.
-    const zoomFilter = zoomFilterFor(scaleTrack);
-    const rotateFilter = rotateFilterFor(rotationTrack);
+    const placed = tilted
+      ? perspectivePlacement(tracksOf, opts.width, opts.height, opts.width, opts.height, opts.fps)
+      : null;
+    const zoomFilter = placed ? `,fps=${opts.fps}${placed.filter}` : zoomFilterFor(scaleTrack);
+    const rotateFilter = placed ? "" : rotateFilterFor(rotationTrack);
     // Opacity. `colorchannelmixer` has no yuva420p path, so leaving it in the
     // chain made ffmpeg convert every clip frame to argb and back around it —
     // an unaccelerated swscale round trip per frame per clip, on frames that
@@ -308,18 +311,18 @@ function compileTimeline(input: ExportInputs, opts: ExportOptions): CompiledExpo
     // `overlay` is fed the composite, so its `t` is timeline time; shift it
     // back to clip-relative time so it lines up with the keyframes.
     const overlayTime = clipRelativeTime(clip.startSec);
-    const overlayX = `(main_w*${pctExpr(xTrack, overlayTime)})-(overlay_w/2)`;
-    const overlayY = `(main_h*${pctExpr(yTrack, overlayTime)})-(overlay_h/2)`;
+    const overlayX = placed ? placed.overlayX : `(main_w*${pctExpr(xTrack, overlayTime)})-(overlay_w/2)`;
+    const overlayY = placed ? placed.overlayY : `(main_h*${pctExpr(yTrack, overlayTime)})-(overlay_h/2)`;
 
     parts.push(
-      `${head}${cropFilter ? `,${cropFilter}` : ""},setpts=(PTS-STARTPTS)/${speed.toFixed(6)},` +
+      `${head},setpts=(PTS-STARTPTS)/${speed.toFixed(6)},` +
         (gpuFramesInputs.has(inputIdx) && m.width && m.height
           ? // Drop to the output rate and fit to the canvas on the GPU, then
             // copy only those frames down for the CPU compositing below.
             `fps=${opts.fps},scale_cuda=${fitDims(m.width, m.height, opts.width, opts.height)}:format=nv12,hwdownload,format=nv12,`
           : `scale=${opts.width}:${opts.height}:force_original_aspect_ratio=decrease,`) +
         `pad=${opts.width}:${opts.height}:(ow-iw)/2:(oh-ih)/2:color=black@0,` +
-        `format=yuva420p` +
+        `format=yuva420p${boxCrop}` +
         `${opacityFilter}${zoomFilter}${rotateFilter}${delayFilter}` +
         `[${prepared}]`,
     );
@@ -346,24 +349,30 @@ function compileTimeline(input: ExportInputs, opts: ExportOptions): CompiledExpo
     const textTime = clipRelativeTime(tc.startSec);
     const xExpr = `(w*${pctExpr(transformTrack(tc, "xPct", 50), textTime)})-text_w/2`;
     const yExpr = `(h*${pctExpr(transformTrack(tc, "yPct", 50), textTime)})-text_h/2`;
-    // Zoom applies to text the same way it does to video/image clips (a
-    // multiplier on rendered size). Rotation/tilt aren't supported for text —
-    // ffmpeg's drawtext filter has no rotation parameter — so they're left
-    // out of the export for now (this matches drawtext's own limitation, not
-    // an oversight for video/image clips above).
-    // fontsize is fixed at filter init, so a text clip whose zoom is
-    // keyframed renders at its opening size rather than animating — the
-    // track's `initial` is that opening value.
-    const fontsize = Math.max(
-      8,
-      Math.round(
-        tc.fontSizePx *
-          (opts.height / Math.max(1, project.height)) *
-          transformTrack(tc, "scale", 1).initial,
-      ),
-    );
     const fontPath = (opts.fontFile ?? windowsFontFile)(fontKeyFor(tc.fontFamily));
     const newLabel = `txt${i + 1}`;
+    const baseSize = tc.fontSizePx * (opts.height / Math.max(1, project.height));
+    const enable = `enable='between(t,${tc.startSec.toFixed(3)},${(tc.startSec + tc.durationSec).toFixed(3)})'`;
+    const tt = transformTracks(tc);
+    const rotated = tt.rotation.constant === null || Math.abs(tt.rotation.constant) > 1e-3;
+    if (rotated || isTilted(tt) || tt.scale.constant === null) {
+      // drawtext can't rotate, tilt or animate its size, so draw the text
+      // unscaled at the centre of a transparent stage-sized layer and give
+      // that layer the preview's full transform (#65).
+      const box = measureText(tc.text || " ", tc.fontFamily, baseSize);
+      const p = perspectivePlacement(tt, opts.width, opts.height, box.width, box.height, opts.fps);
+      const delay =
+        tc.startSec > 0.001 ? `,tpad=start_duration=${tc.startSec.toFixed(3)}:start_mode=clone` : "";
+      parts.push(
+        `color=c=black@0:s=${opts.width}x${opts.height}:r=${opts.fps}:d=${tc.durationSec.toFixed(3)},format=yuva420p,` +
+          `drawtext=fontfile='${fontPath}':text='${text}':expansion=none:x='(w-text_w)/2':y='(h-text_h)/2':fontsize=${Math.max(8, Math.round(baseSize))}:fontcolor=${colorArg}:shadowx=2:shadowy=2:shadowcolor=black@0.6` +
+          `${p.filter}${delay}[tl${i + 1}]`,
+        `[${lastVideoLabel}][tl${i + 1}]overlay=x='${p.overlayX}':y='${p.overlayY}':${enable}[${newLabel}]`,
+      );
+      lastVideoLabel = newLabel;
+      return;
+    }
+    const fontsize = Math.max(8, Math.round(baseSize * tt.scale.initial));
     parts.push(
       `[${lastVideoLabel}]drawtext=fontfile='${fontPath}':text='${text}':expansion=none:x='${xExpr}':y='${yExpr}':fontsize=${fontsize}:fontcolor=${colorArg}:shadowx=2:shadowy=2:shadowcolor=black@0.6:enable='between(t,${tc.startSec.toFixed(3)},${(tc.startSec + tc.durationSec).toFixed(3)})'[${newLabel}]`,
     );
@@ -680,7 +689,7 @@ const TRANSFORM_EPSILON = 1e-4;
 
 function transformTrack(
   clip: MediaClip | TextClip,
-  field: "xPct" | "yPct" | "scale" | "rotation",
+  field: "xPct" | "yPct" | "scale" | "rotation" | "tilt",
   fallback: number,
 ): TransformTrack {
   const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : fallback);
@@ -785,6 +794,135 @@ function rotateFilterFor(track: TransformTrack): string {
   // frame would be cropped at the extremes of the animation.
   const peak = toRad(track.peakAbs).toFixed(6);
   return `,rotate=a='(${track.expr("t")})*PI/180':c=black@0:ow=rotw(${peak}):oh=roth(${peak})`;
+}
+
+interface TransformTracks {
+  xPct: TransformTrack;
+  yPct: TransformTrack;
+  scale: TransformTrack;
+  rotation: TransformTrack;
+  tilt: TransformTrack;
+}
+
+function transformTracks(clip: MediaClip | TextClip): TransformTracks {
+  return {
+    xPct: transformTrack(clip, "xPct", 50),
+    yPct: transformTrack(clip, "yPct", 50),
+    scale: transformTrack(clip, "scale", 1),
+    rotation: transformTrack(clip, "rotation", 0),
+    tilt: transformTrack(clip, "tilt", 0),
+  };
+}
+
+function isTilted(t: TransformTracks): boolean {
+  return t.tilt.constant === null || Math.abs(t.tilt.constant) > 1e-3;
+}
+
+/**
+ * The preview's distance to the screen for `perspective()`, as a share of the
+ * stage width (PreviewStage uses `perspective(62.5cqw)`: 1200px on a
+ * 1920-wide stage).
+ */
+const PERSPECTIVE_PER_WIDTH = 0.625;
+/** Transparent border around a warped layer, so edge pixels clamp to clear. */
+const WARP_BORDER = 2;
+
+/**
+ * The preview transform of a layer as one ffmpeg `perspective` warp.
+ *
+ * Input: a stage-sized (W×H) yuva420p frame with the layer's box (bw×bh: the
+ * whole stage for media, the text's size for text) centred in it. Output:
+ * that frame warped so that overlaying it at (overlayX, overlayY) on the
+ * stage puts every pixel where the preview's CSS draws it:
+ *
+ *   left/top = (xPct, yPct) of the stage, transform-origin = box centre,
+ *   transform = perspective(d) translate(-50%,-50%) rotateX(tilt) rotateZ(rot) scale(s)
+ *
+ * A point q of the box (relative to its centre) is scaled, rotated, tilted,
+ * shifted by (-bw/2, -bh/2) and projected toward the transform origin, which
+ * sits at (anchor + box/2) on the stage. The warp maps the frame's corners
+ * through that; it is a plane-to-plane homography, so mapping the corners
+ * maps every pixel in between. Expressions read clip time as frame count /
+ * fps, so a keyframed transform animates (`eval=frame`).
+ */
+function perspectivePlacement(
+  t: TransformTracks,
+  W: number,
+  H: number,
+  bw: number,
+  bh: number,
+  fps: number,
+): { filter: string; overlayX: string; overlayY: string } {
+  const b = WARP_BORDER;
+  const d = (PERSPECTIVE_PER_WIDTH * W).toFixed(3);
+  const animated = [t.xPct, t.yPct, t.scale, t.rotation, t.tilt].some((k) => k.constant === null);
+  const T = `(in/${fps})`;
+  const S = `(${t.scale.expr(T)})`;
+  const R = `((${t.rotation.expr(T)})*PI/180)`;
+  const TL = `((${t.tilt.expr(T)})*PI/180)`;
+  const AX = `((${t.xPct.expr(T)})*${(W / 100).toFixed(6)})`;
+  const AY = `((${t.yPct.expr(T)})*${(H / 100).toFixed(6)})`;
+  const corner = (qx: number, qy: number) => {
+    const rx = `(${qx}*${S}*cos(${R})-(${qy})*${S}*sin(${R}))`;
+    const ry = `(${qx}*${S}*sin(${R})+(${qy})*${S}*cos(${R}))`;
+    const den = `(${d}-${ry}*sin(${TL}))`;
+    // Never divide by ~0: a corner level with the eye would go to infinity.
+    const f = `(${d}/if(lt(abs(${den}),1),1,${den}))`;
+    return {
+      x: `${AX}+${(bw / 2 + b).toFixed(3)}+(${rx}-${(bw / 2).toFixed(3)})*${f}`,
+      y: `${AY}+${(bh / 2 + b).toFixed(3)}+(${ry}*cos(${TL})-${(bh / 2).toFixed(3)})*${f}`,
+    };
+  };
+  const hx = W / 2 + b;
+  const hy = H / 2 + b;
+  const c = [corner(-hx, -hy), corner(hx, -hy), corner(-hx, hy), corner(hx, hy)];
+  const coords = c.map((p, i) => `x${i}='${p.x}':y${i}='${p.y}'`).join(":");
+  return {
+    filter:
+      `,pad=${W + 2 * b}:${H + 2 * b}:${b}:${b}:color=black@0` +
+      `,perspective=${coords}:sense=destination${animated ? ":eval=frame" : ""}`,
+    overlayX: `-${b}`,
+    overlayY: `-${b}`,
+  };
+}
+
+/** Size of the preview's text box (white-space: pre, line-height normal). */
+function measureText(text: string, fontFamily: string, sizePx: number): { width: number; height: number } {
+  const lines = text.split("\n");
+  let width = 0;
+  try {
+    const canvas =
+      typeof OffscreenCanvas !== "undefined"
+        ? new OffscreenCanvas(1, 1)
+        : typeof document !== "undefined"
+        ? document.createElement("canvas")
+        : null;
+    const ctx = canvas?.getContext("2d") as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
+    if (ctx) {
+      ctx.font = `${sizePx}px ${fontFamily}`;
+      for (const l of lines) width = Math.max(width, ctx.measureText(l).width);
+    }
+  } catch {
+    /* no canvas: estimate below */
+  }
+  if (!width) width = Math.max(...lines.map((l) => l.length)) * sizePx * 0.55;
+  return { width, height: lines.length * sizePx * 1.2 };
+}
+
+/**
+ * Hide the cropped edges of the stage-sized box (the preview's
+ * `clip-path: inset(...)` on the media element), keeping the frame's size.
+ */
+function cropBoxFilterFor(crop: MediaClip["crop"] | undefined, W: number, H: number): string {
+  const f = cropFilterFor(crop);
+  if (!f) return "";
+  const m = /crop=iw\*([\d.]+):ih\*([\d.]+):iw\*([\d.]+):ih\*([\d.]+)/.exec(f)!;
+  const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
+  const cw = even(W * Number(m[1]));
+  const ch = even(H * Number(m[2]));
+  const cx = Math.min(W - cw, even(W * Number(m[3])));
+  const cy = Math.min(H - ch, even(H * Number(m[4])));
+  return `,crop=${cw}:${ch}:${cx}:${cy},pad=${W}:${H}:${cx}:${cy}:color=black@0`;
 }
 
 function cropFilterFor(crop: MediaClip["crop"] | undefined): string | null {

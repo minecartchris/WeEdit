@@ -645,7 +645,7 @@ function ClipLabel({
     );
   }
   return (
-    <div className="absolute left-1.5 right-1.5 top-1 px-1 py-0.5 rounded bg-black/55 text-white text-[10px] truncate">
+    <div className="absolute left-1.5 right-1.5 top-0.5 px-1 py-0.5 rounded bg-black/55 text-white text-[10px] leading-3 truncate">
       {sourceMedia?.name ?? "Clip"}
     </div>
   );

@@ -101,7 +101,7 @@ export function TextPanel() {
       </div>
 
       <div className="flex-1 overflow-auto p-4">
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(10rem,1fr))] gap-3">
           {PRESETS.map((p) => (
             <PresetCard key={p.id} preset={p} />
           ))}

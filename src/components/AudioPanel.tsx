@@ -214,7 +214,7 @@ function SearchView({ onOpenSettings }: { onOpenSettings: () => void }) {
 
   return (
     <div className="flex flex-col h-full">
-      <div className="flex items-center gap-3 px-5 py-3 border-b border-we-border bg-we-panel">
+      <div className="shrink-0 flex flex-wrap items-center gap-x-3 gap-y-2 px-5 py-3 border-b border-we-border bg-we-panel">
         <Music className="w-5 h-5 text-we-teal" />
         <div className="flex-1 min-w-0">
           <div className="text-sm font-medium text-we-ink">Stock audio</div>
@@ -229,7 +229,7 @@ function SearchView({ onOpenSettings }: { onOpenSettings: () => void }) {
             {" · "}drag a row onto an audio track
           </div>
         </div>
-        <button onClick={onOpenSettings} className="we-btn" title="Manage API keys">
+        <button onClick={onOpenSettings} className="we-btn whitespace-nowrap" title="Manage API keys">
           <Settings className="w-4 h-4" /> Sources
         </button>
       </div>

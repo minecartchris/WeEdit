@@ -163,12 +163,12 @@ export function TopBar() {
       <button
         onClick={onRenameProject}
         title="Rename project"
-        className="text-lg font-medium text-we-ink ml-1 px-1 rounded hover:bg-we-hover"
+        className="min-w-0 truncate text-lg font-medium text-we-ink ml-1 px-1 rounded hover:bg-we-hover"
       >
         {projectName}
       </button>
 
-      <div className="flex items-center gap-2 pl-3">
+      <div className="shrink-0 flex items-center gap-2 pl-3">
         <button
           onClick={() => setCollabOpen(true)}
           className={[
@@ -339,7 +339,7 @@ function SaveStatus({
   else if (savedAt == null) text = "Unsaved changes";
   else text = `Last saved ${formatRelative(savedAt, now)}`;
 
-  return <span className="text-sm text-we-muted">{text}</span>;
+  return <span className="text-sm text-we-muted whitespace-nowrap">{text}</span>;
 }
 
 function formatRelative(t: number, now: number): string {

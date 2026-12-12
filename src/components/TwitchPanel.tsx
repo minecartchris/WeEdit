@@ -88,7 +88,7 @@ function SetupForm({ onSave }: { onSave: (clientId: string) => void | Promise<vo
             Go to{" "}
             <button
               onClick={() => void shellOpen("https://dev.twitch.tv/console/apps/create")}
-              className="text-we-teal hover:underline"
+              className="text-we-teal hover:underline text-left"
             >
               dev.twitch.tv → Register Your Application
             </button>
@@ -336,7 +336,7 @@ function VodList({ twitch, onLogout }: { twitch: TwitchConfig; onLogout: () => v
 
   return (
     <div className="flex flex-col h-full">
-      <div className="flex items-center gap-3 px-5 py-3 border-b border-we-border bg-we-panel">
+      <div className="shrink-0 flex flex-wrap items-center gap-x-3 gap-y-2 px-5 py-3 border-b border-we-border bg-we-panel">
         {twitch.profileImageUrl && (
           <img src={twitch.profileImageUrl} alt="" className="w-8 h-8 rounded-full" />
         )}
@@ -346,11 +346,11 @@ function VodList({ twitch, onLogout }: { twitch: TwitchConfig; onLogout: () => v
           </div>
           <div className="text-[11px] text-we-muted">Twitch · connected</div>
         </div>
-        <button onClick={() => void fetchPage()} className="we-btn" title="Refresh">
+        <button onClick={() => void fetchPage()} className="we-btn whitespace-nowrap" title="Refresh">
           <RefreshCw className={["w-4 h-4", loading ? "animate-spin" : ""].join(" ")} />
           Refresh
         </button>
-        <button onClick={onLogout} className="we-btn" title="Disconnect">
+        <button onClick={onLogout} className="we-btn whitespace-nowrap" title="Disconnect">
           <LogOut className="w-4 h-4" />
           Disconnect
         </button>
@@ -376,7 +376,7 @@ function VodList({ twitch, onLogout }: { twitch: TwitchConfig; onLogout: () => v
             No archived VODs for this account.
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(12rem,1fr))] gap-3">
             {videos.map((v) => (
               <VodCard key={v.id} video={v} />
             ))}

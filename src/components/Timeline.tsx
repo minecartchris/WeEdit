@@ -4,6 +4,8 @@ import {
   ArrowUp,
   Bookmark,
   ChevronDown,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Image as ImageIcon,
   Magnet,
   ArrowRightToLine,
@@ -34,6 +36,7 @@ import { autoLabelAudioTracks } from "@/lib/trackLabels";
 import { markersToChapters } from "@/lib/shuttle";
 import { formatTimecode, useEditor } from "@/state/editor";
 import { usePrefs } from "@/state/prefs";
+import { COMPACT_TRACK_HEIGHT, DEFAULT_TRACK_HEIGHT, MIN_TRACK_HEIGHT, useTrackHeights } from "@/state/trackHeights";
 import type { Clip, Track, TrackKind } from "@/types";
 
 // Stable empty list: a fresh [] in a selector re-renders forever (React #185).
@@ -376,7 +379,7 @@ function TimelineToolbar({
   const audioTrackCount = useEditor((s) => s.tracks.filter((t) => t.kind === "audio").length);
 
   return (
-    <div className="h-11 shrink-0 flex items-center gap-1 px-3 border-b border-we-border">
+    <div className="h-11 shrink-0 flex items-center gap-1 px-3 border-b border-we-border whitespace-nowrap">
       <Menu
         trigger={({ onClick }) => (
           <button
@@ -402,6 +405,14 @@ function TimelineToolbar({
         >
           Auto-label audio tracks
         </MenuItem>
+        <MenuSeparator />
+        <MenuLabel>Track heights</MenuLabel>
+        <MenuItem icon={ChevronsDownUp} onSelect={() => resizeAllTracks(MIN_TRACK_HEIGHT)}>
+          Make all tracks small
+        </MenuItem>
+        <MenuItem icon={ChevronsUpDown} onSelect={() => resizeAllTracks(null)}>
+          Reset all track heights
+        </MenuItem>
       </Menu>
 
       <Sep />
@@ -409,6 +420,7 @@ function TimelineToolbar({
       <ToolbarButton
         icon={Undo2}
         label="Undo"
+        collapsible
         shortcut="Ctrl+Z"
         disabled={past.length === 0}
         onClick={undo}
@@ -416,6 +428,7 @@ function TimelineToolbar({
       <ToolbarButton
         icon={Redo2}
         label="Redo"
+        collapsible
         shortcut="Ctrl+Y"
         disabled={future.length === 0}
         onClick={redo}
@@ -436,6 +449,7 @@ function TimelineToolbar({
       <ToolbarButton
         icon={Trash2}
         label="Delete"
+        collapsible
         shortcut="Del"
         disabled={selectedCount === 0}
         onClick={deleteSelected}
@@ -466,7 +480,7 @@ function TimelineToolbar({
 
       <span className="font-mono text-sm text-we-ink tabular-nums">{timecode}</span>
 
-      <div className="flex items-center gap-2 ml-3">
+      <div className="min-w-0 flex items-center gap-2 ml-3">
         <button onClick={onFit} className="we-btn-ghost" title="Fit timeline to window">
           <Maximize2 className="w-4 h-4 text-we-muted" />
           Fit
@@ -481,7 +495,7 @@ function TimelineToolbar({
           step={0.01}
           value={Math.log(Math.max(ZOOM_SLIDER_MIN, Math.min(ZOOM_SLIDER_MAX, pxPerSec)))}
           onChange={(e) => onZoom(Math.exp(parseFloat(e.target.value)))}
-          className="accent-we-teal w-32"
+          className="accent-we-teal w-32 min-w-12 shrink"
           aria-label="Timeline zoom"
         />
         <Search className="w-4 h-4 text-we-muted" />
@@ -564,6 +578,7 @@ function PushButtons() {
       <ToolbarButton
         icon={ArrowLeftToLine}
         label="Push left"
+        collapsible
         disabled={!canLeft}
         onClick={() => pushClips(selected, "left")}
         title="Slide the selected clips left until they touch the clip before them"
@@ -571,6 +586,7 @@ function PushButtons() {
       <ToolbarButton
         icon={ArrowRightToLine}
         label="Push right"
+        collapsible
         disabled={!canRight}
         onClick={() => pushClips(selected, "right")}
         title="Slide the selected clips right until they touch the clip after them"
@@ -588,6 +604,7 @@ function ToolbarButton({
   accent,
   active,
   title,
+  collapsible,
 }: {
   icon: React.ComponentType<{ className?: string }>;
   label: string;
@@ -599,6 +616,8 @@ function ToolbarButton({
   active?: boolean;
   /** Overrides the default "Label (Shortcut)" tooltip. */
   title?: string;
+  /** Drop to just the icon on laptop-width windows, where the full row doesn't fit (#68). */
+  collapsible?: boolean;
 }) {
   const tip = title ?? (shortcut ? `${label} (${shortcut})` : label);
   return (
@@ -607,6 +626,7 @@ function ToolbarButton({
       disabled={disabled}
       title={shortcut && title ? `${tip} (${shortcut})` : tip}
       aria-pressed={active}
+      aria-label={label}
       className={[
         "we-btn-ghost",
         disabled ? "opacity-40 cursor-not-allowed" : "",
@@ -619,7 +639,7 @@ function ToolbarButton({
           (accent || active) && !disabled ? "text-we-teal" : "text-we-muted",
         ].join(" ")}
       />
-      {label}
+      <span className={collapsible ? "max-[1400px]:hidden" : undefined}>{label}</span>
     </button>
   );
 }
@@ -688,6 +708,7 @@ function TrackRow({
   const clipsMap = useEditor((s) => s.clips);
   const clearSelection = useEditor((s) => s.clearSelection);
   const closeGap = useEditor((s) => s.closeGap);
+  const height = useTrackHeights((s) => s.heights[track.id] ?? DEFAULT_TRACK_HEIGHT);
   const [gapMenu, setGapMenu] = useState<{ x: number; y: number; atSec: number } | null>(null);
 
   const clips: Clip[] = useMemo(
@@ -709,9 +730,10 @@ function TrackRow({
   const isHovered = hoverTrackId === track.id;
 
   return (
-    <div className="flex border-b border-we-border min-h-[64px]">
-      <div className="sticky left-0 z-20 bg-we-trackHead">
-        <TrackHeader track={track} />
+    <div className="flex border-b border-we-border" style={{ height }}>
+      <div className="sticky left-0 z-20 bg-we-trackHead flex">
+        <TrackHeader track={track} compact={height < COMPACT_TRACK_HEIGHT} />
+        <TrackResizeHandle trackId={track.id} height={height} />
       </div>
       <div
         className={[
@@ -752,7 +774,63 @@ function TrackRow({
   );
 }
 
-function TrackHeader({ track }: { track: Track }) {
+/** Set every track to one height, or back to the default with `null`. */
+function resizeAllTracks(px: number | null): void {
+  const ids = useEditor.getState().tracks.map((t) => t.id);
+  const store = useTrackHeights.getState();
+  if (px == null) {
+    store.reset(ids);
+    return;
+  }
+  store.setHeight(ids, px);
+  store.save();
+}
+
+/**
+ * Grab strip along the bottom edge of a track's header: drag to make that track
+ * taller or shorter, Shift-drag to size them all together, double-click to
+ * reset (#66).
+ */
+function TrackResizeHandle({ trackId, height }: { trackId: string; height: number }) {
+  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation(); // not the start of a box selection
+    const el = e.currentTarget;
+    el.setPointerCapture(e.pointerId);
+    const startY = e.clientY;
+    let moved = false;
+    const onMove = (ev: PointerEvent) => {
+      const delta = ev.clientY - startY;
+      if (!moved && Math.abs(delta) < 2) return; // a click or double-click
+      moved = true;
+      const ids = ev.shiftKey ? useEditor.getState().tracks.map((t) => t.id) : [trackId];
+      useTrackHeights.getState().setHeight(ids, height + delta);
+    };
+    const onEnd = () => {
+      el.removeEventListener("pointermove", onMove);
+      el.removeEventListener("pointerup", onEnd);
+      el.removeEventListener("pointercancel", onEnd);
+      if (moved) useTrackHeights.getState().save();
+    };
+    el.addEventListener("pointermove", onMove);
+    el.addEventListener("pointerup", onEnd);
+    el.addEventListener("pointercancel", onEnd);
+  };
+  return (
+    <div
+      role="separator"
+      aria-orientation="horizontal"
+      aria-label="Track height"
+      onPointerDown={onPointerDown}
+      onDoubleClick={() => useTrackHeights.getState().reset([trackId])}
+      className="absolute inset-x-0 bottom-0 h-1.5 cursor-row-resize touch-none hover:bg-we-teal/50 active:bg-we-teal/50 transition-colors"
+      title="Drag to change this track's height. Shift-drag changes every track, double-click resets."
+    />
+  );
+}
+
+function TrackHeader({ track, compact }: { track: Track; compact: boolean }) {
   const setVolume = useEditor((s) => s.setTrackVolume);
   const setMuted = useEditor((s) => s.setTrackMuted);
   const renameTrack = useEditor((s) => s.renameTrack);
@@ -777,14 +855,38 @@ function TrackHeader({ track }: { track: Track }) {
 
   // Image tracks hold stills only — nothing to hear, so no volume controls.
   const audible = track.kind !== "text" && track.kind !== "image";
+  const muteButton = (
+    <button
+      onClick={() => setMuted(track.id, !track.muted)}
+      className="we-btn-ghost p-0.5"
+      title={track.muted ? "Unmute" : "Mute"}
+    >
+      {track.muted ? <VolumeX className="w-4 h-4 text-we-muted" /> : <Volume2 className="w-4 h-4 text-we-muted" />}
+    </button>
+  );
   return (
-    <div className="w-40 shrink-0 px-3 py-2 border-r border-we-border bg-we-trackHead flex flex-col justify-between gap-1.5">
-      <div className="flex items-center justify-between">
-        <span className="text-sm font-medium text-we-ink truncate" title={track.name}>{track.name}</span>
+    <div
+      className={[
+        "w-40 shrink-0 px-3 border-r border-we-border bg-we-trackHead flex flex-col",
+        compact ? "justify-center" : "justify-between gap-1.5 py-2",
+      ].join(" ")}
+    >
+      <div className="flex items-center gap-1">
+        <span
+          className={["flex-1 min-w-0 font-medium text-we-ink truncate", compact ? "text-xs" : "text-sm"].join(" ")}
+          title={track.name}
+        >
+          {track.name}
+        </span>
+        {compact && audible && muteButton}
         <Menu
           align="right"
           trigger={({ onClick }) => (
-            <button onClick={onClick} className="we-btn-ghost p-1" aria-label={`${track.name} options`}>
+            <button
+              onClick={onClick}
+              className={["we-btn-ghost", compact ? "p-0.5" : "p-1"].join(" ")}
+              aria-label={`${track.name} options`}
+            >
               <MoreVertical className="w-4 h-4" />
             </button>
           )}
@@ -818,19 +920,9 @@ function TrackHeader({ track }: { track: Track }) {
           <MenuItem danger icon={Trash2} onSelect={onDelete}>Delete track</MenuItem>
         </Menu>
       </div>
-      {audible && (
+      {audible && !compact && (
         <div className="flex items-center gap-2">
-          <button
-            onClick={() => setMuted(track.id, !track.muted)}
-            className="we-btn-ghost p-0.5"
-            title={track.muted ? "Unmute" : "Mute"}
-          >
-            {track.muted ? (
-              <VolumeX className="w-4 h-4 text-we-muted" />
-            ) : (
-              <Volume2 className="w-4 h-4 text-we-muted" />
-            )}
-          </button>
+          {muteButton}
           <input
             type="range"
             min={0}

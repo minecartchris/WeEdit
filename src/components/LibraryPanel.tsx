@@ -88,7 +88,7 @@ export function LibraryPanel({ category }: { category: LibraryCategory }) {
 
   return (
     <div className="flex flex-col h-full">
-      <div className="h-12 shrink-0 flex items-center gap-3 px-4 border-b border-we-border">
+      <div className="min-h-12 shrink-0 flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2 border-b border-we-border whitespace-nowrap">
         <button
           onClick={onAdd}
           disabled={busy}
@@ -142,7 +142,7 @@ export function LibraryPanel({ category }: { category: LibraryCategory }) {
         </nav>
       )}
 
-      <div className="flex-1 overflow-auto p-4">
+      <div className="flex-1 min-h-0 overflow-auto p-4">
         {naming && naming.path === null && (
           <div className="mb-3">
             <FolderNameInput

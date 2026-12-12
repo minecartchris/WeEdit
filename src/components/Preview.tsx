@@ -58,7 +58,7 @@ export function Preview() {
   };
 
   return (
-    <section className="flex-1 min-w-0 flex flex-col bg-we-panel">
+    <section className="flex-1 min-w-[440px] min-h-0 flex flex-col bg-we-panel">
       <div
         ref={stageAreaRef}
         className="flex-1 min-h-0 grid place-items-center bg-we-stage relative overflow-hidden p-2"
@@ -189,7 +189,7 @@ function SpeedSlider() {
   return (
     <div
       ref={wrapRef}
-      className="flex items-center gap-2 mr-2"
+      className="flex items-center gap-2 mr-2 min-w-0"
       title="Preview speed (0.1x–4x). Scroll to change by 0.1x, or press [ / ]. Double-click to reset to 1x."
     >
       <input
@@ -202,7 +202,7 @@ function SpeedSlider() {
         onDoubleClick={() => setRate(1)}
         // Keep Space/arrow shortcuts working after dragging the slider.
         onPointerUp={(e) => e.currentTarget.blur()}
-        className="w-28 accent-we-teal cursor-pointer"
+        className="w-28 min-w-8 shrink accent-we-teal cursor-pointer"
         aria-label="Preview playback speed"
       />
       <button

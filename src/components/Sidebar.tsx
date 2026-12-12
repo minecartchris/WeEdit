@@ -52,11 +52,11 @@ export function Sidebar() {
   return (
     <aside
       className={[
-        "shrink-0 bg-we-rail border-r border-we-border py-3 flex flex-col",
+        "shrink-0 min-h-0 bg-we-rail border-r border-we-border py-3 flex flex-col",
         showLabels ? "w-52" : "w-14",
       ].join(" ")}
     >
-      <nav className="flex flex-col">
+      <nav className="we-thin-scroll flex-1 min-h-0 overflow-x-hidden overflow-y-auto flex flex-col">
         {items.map(({ key, label, icon: Icon }) => {
           const isActive = active === key;
           return (
@@ -66,7 +66,7 @@ export function Sidebar() {
               title={showLabels ? undefined : label}
               aria-label={label}
               className={[
-                "flex items-center gap-2.5 py-2 text-sm transition-colors",
+                "shrink-0 flex items-center gap-2.5 py-2 text-sm transition-colors",
                 showLabels ? "px-4" : "px-0 justify-center",
                 isActive
                   ? "bg-we-teal/10 text-we-ink font-medium"
@@ -85,7 +85,7 @@ export function Sidebar() {
         title={showLabels ? "Hide tab names" : "Show tab names"}
         aria-label={showLabels ? "Hide tab names" : "Show tab names"}
         className={[
-          "mt-auto flex items-center gap-2.5 py-2 text-xs text-we-muted hover:bg-we-hover hover:text-we-ink transition-colors",
+          "shrink-0 flex items-center gap-2.5 py-2 text-xs text-we-muted hover:bg-we-hover hover:text-we-ink transition-colors",
           showLabels ? "px-4" : "px-0 justify-center",
         ].join(" ")}
       >

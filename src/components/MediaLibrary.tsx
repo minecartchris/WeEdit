@@ -39,6 +39,12 @@ function filterMedia(items: MediaItem[], tab: MediaTab): MediaItem[] {
   }
 }
 
+// The panel scrolls when its content is taller than it is, which on a laptop
+// screen includes every setup form. Without that the form's button was drawn
+// over the timeline (#68). Panels with their own scrolling list fill the height
+// exactly and never trigger it.
+const PANEL = "flex-1 min-w-0 min-h-0 bg-we-panel border-r border-we-border flex flex-col overflow-x-hidden overflow-y-auto";
+
 export function MediaLibrary() {
   const media = useEditor((s) => s.media);
   const addMedia = useEditor((s) => s.addMedia);
@@ -151,42 +157,42 @@ export function MediaLibrary() {
   // Source-style tabs render full-panel content, not the standard library grid.
   if (tab === "twitch") {
     return (
-      <section className="flex-1 min-w-0 bg-we-panel border-r border-we-border flex flex-col">
+      <section className={PANEL}>
         <TwitchPanel />
       </section>
     );
   }
   if (tab === "nas") {
     return (
-      <section className="flex-1 min-w-0 bg-we-panel border-r border-we-border flex flex-col">
+      <section className={PANEL}>
         <NasPanel />
       </section>
     );
   }
   if (tab === "videos") {
     return (
-      <section className="flex-1 min-w-0 bg-we-panel border-r border-we-border flex flex-col">
+      <section className={PANEL}>
         <StockPanel kind="video" />
       </section>
     );
   }
   if (tab === "images") {
     return (
-      <section className="flex-1 min-w-0 bg-we-panel border-r border-we-border flex flex-col">
+      <section className={PANEL}>
         <StockPanel kind="image" />
       </section>
     );
   }
   if (tab === "audio") {
     return (
-      <section className="flex-1 min-w-0 bg-we-panel border-r border-we-border flex flex-col">
+      <section className={PANEL}>
         <AudioPanel />
       </section>
     );
   }
   if (tab === "text") {
     return (
-      <section className="flex-1 min-w-0 bg-we-panel border-r border-we-border flex flex-col">
+      <section className={PANEL}>
         <TextPanel />
       </section>
     );
@@ -195,15 +201,15 @@ export function MediaLibrary() {
   // sessions. (The Videos/Images/Audio tabs keep their stock browsers.)
   if (tab === "uploads" || tab === "backgrounds" || tab === "extras" || tab === "transitions") {
     return (
-      <section className="flex-1 min-w-0 bg-we-panel border-r border-we-border flex flex-col">
+      <section className={PANEL}>
         <LibraryPanel category={tab} />
       </section>
     );
   }
 
   return (
-    <section className="flex-1 min-w-0 bg-we-panel border-r border-we-border flex flex-col">
-      <div className="h-12 shrink-0 flex items-center gap-4 px-4 border-b border-we-border">
+    <section className={PANEL}>
+      <div className="min-h-12 shrink-0 flex flex-wrap items-center gap-x-4 gap-y-1.5 px-4 py-2 border-b border-we-border whitespace-nowrap">
         <Menu
           trigger={({ onClick }) => (
             <button
@@ -236,25 +242,27 @@ export function MediaLibrary() {
           </MenuItem>
         </Menu>
 
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center gap-x-4 gap-y-1.5">
           <ColumnsSlider />
-          <span className="text-sm text-we-muted ml-2">Hide used media</span>
-          <button
-            role="switch"
-            aria-checked={hideUsed}
-            onClick={() => setHideUsed((v) => !v)}
-            className={[
-              "relative w-9 h-5 rounded-full transition-colors",
-              hideUsed ? "bg-we-teal" : "bg-we-border",
-            ].join(" ")}
-          >
-            <span
+          <label className="inline-flex items-center gap-2 text-sm text-we-muted">
+            Hide used media
+            <button
+              role="switch"
+              aria-checked={hideUsed}
+              onClick={() => setHideUsed((v) => !v)}
               className={[
-                "absolute top-0.5 w-4 h-4 rounded-full bg-we-panel shadow transition-all",
-                hideUsed ? "left-[18px]" : "left-0.5",
+                "relative shrink-0 w-9 h-5 rounded-full transition-colors",
+                hideUsed ? "bg-we-teal" : "bg-we-border",
               ].join(" ")}
-            />
-          </button>
+            >
+              <span
+                className={[
+                  "absolute top-0.5 w-4 h-4 rounded-full bg-we-panel shadow transition-all",
+                  hideUsed ? "left-[18px]" : "left-0.5",
+                ].join(" ")}
+              />
+            </button>
+          </label>
         </div>
       </div>
 
@@ -266,7 +274,7 @@ export function MediaLibrary() {
 
       <div
         className={[
-          "flex-1 p-4 overflow-auto transition-colors",
+          "flex-1 min-h-0 p-4 overflow-auto transition-colors",
           dragOver ? "bg-we-teal/5" : "",
         ].join(" ")}
         onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}

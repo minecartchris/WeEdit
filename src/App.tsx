@@ -54,6 +54,9 @@ export default function App() {
   // Resizable panel sizes (persisted in prefs). The Inspector + its splitter
   // are mounted in a later phase; the media library and timeline are resizable
   // now since the media panel being oversized was the main complaint.
+  // Sizes saved on a big monitor can be too much for a laptop, so the side
+  // panels give way to the preview's minimum width and the timeline always
+  // leaves the panels above it some height (#68).
   const libraryPx = usePrefs((s) => s.panelSizes.libraryPx);
   const inspectorPx = usePrefs((s) => s.panelSizes.inspectorPx);
   const timelinePx = usePrefs((s) => s.panelSizes.timelinePx);
@@ -67,7 +70,7 @@ export default function App() {
       <SessionBanner />
       <main className="flex-1 min-h-0 flex">
         <Sidebar />
-        <div style={{ width: libraryPx }} className="shrink-0 min-h-0 min-w-0 flex">
+        <div style={{ width: libraryPx }} className="min-h-0 min-w-[220px] flex">
           <MediaLibrary />
         </div>
         <Splitter
@@ -88,7 +91,7 @@ export default function App() {
           onChange={(v) => setPanelSize("inspectorPx", v)}
           onCommit={savePanelSizes}
         />
-        <div style={{ width: inspectorPx }} className="shrink-0 min-h-0 min-w-0 flex">
+        <div style={{ width: inspectorPx }} className="min-h-0 min-w-[220px] flex">
           <Inspector />
         </div>
       </main>
@@ -101,7 +104,7 @@ export default function App() {
         onChange={(v) => setPanelSize("timelinePx", v)}
         onCommit={savePanelSizes}
       />
-      <div style={{ height: timelinePx }} className="shrink-0 min-h-0 flex">
+      <div style={{ height: timelinePx, maxHeight: "calc(100vh - 300px)" }} className="shrink-0 min-h-0 flex">
         <Timeline />
       </div>
       <MediaSyncIndicator />

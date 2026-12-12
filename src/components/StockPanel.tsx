@@ -38,13 +38,13 @@ export function StockPanel({ kind }: { kind: "video" | "image" }) {
 
   return (
     <div className="flex flex-col h-full">
-      <div className="flex items-center gap-3 px-5 py-3 border-b border-we-border bg-we-panel">
+      <div className="shrink-0 flex flex-wrap items-center gap-x-3 gap-y-2 px-5 py-3 border-b border-we-border bg-we-panel">
         {kind === "video" ? (
           <Film className="w-5 h-5 text-we-teal" />
         ) : (
           <ImageIcon className="w-5 h-5 text-we-teal" />
         )}
-        <div className="flex-1 min-w-0">
+        <div className="flex-1 min-w-[8rem]">
           <div className="text-sm font-medium text-we-ink">
             Stock {kind === "video" ? "videos" : "images"}
           </div>
@@ -52,13 +52,13 @@ export function StockPanel({ kind }: { kind: "video" | "image" }) {
             Pexels · drag results onto a track
           </div>
         </div>
-        <button onClick={() => void setApiKey(null)} className="we-btn" title="Reset Pexels API key">
+        <button onClick={() => void setApiKey(null)} className="we-btn whitespace-nowrap" title="Reset Pexels API key">
           <LogOut className="w-4 h-4" />
           Reset key
         </button>
       </div>
 
-      <div className="flex-1 overflow-auto">
+      <div className="flex-1 min-h-0 overflow-auto">
         {kind === "video" ? <VideoSearch apiKey={apiKey} /> : <ImageSearch apiKey={apiKey} />}
       </div>
     </div>
@@ -221,7 +221,7 @@ function VideoSearch({ apiKey }: { apiKey: string }) {
           <EmptyState label="Type a search above to find stock footage." />
         )
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 p-4">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(10rem,1fr))] gap-3 p-4">
           {results.map((v) => (
             <VideoCard key={v.id} video={v} />
           ))}
@@ -336,7 +336,7 @@ function ImageSearch({ apiKey }: { apiKey: string }) {
           <EmptyState label="Type a search above to find stock photography." />
         )
       ) : (
-        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3 p-4">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(7rem,1fr))] gap-3 p-4">
           {results.map((p) => (
             <PhotoCard key={p.id} photo={p} />
           ))}

@@ -299,7 +299,7 @@ function BrowseShare({ conn, onBack }: { conn: NasConnection; onBack: () => void
 
   return (
     <div className="flex flex-col h-full">
-      <div className="flex items-center gap-2 px-5 py-2 border-b border-we-border bg-we-panel">
+      <div className="shrink-0 flex flex-wrap items-center gap-2 px-5 py-2 border-b border-we-border bg-we-panel">
         <button onClick={onBack} className="we-btn-ghost p-1" title="Back to connections">
           <ArrowLeft className="w-4 h-4" />
         </button>

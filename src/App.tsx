@@ -4,6 +4,7 @@ import { MediaLibrary } from "@/components/MediaLibrary";
 import { CollabChat } from "@/components/CollabChat";
 import { MediaSyncIndicator } from "@/components/MediaSyncIndicator";
 import { RemoteExportPrompts } from "@/components/RemoteExport";
+import { RecoveryBanner } from "@/components/RecoveryBanner";
 import { SessionBanner } from "@/components/SessionBanner";
 import { ToolDialogs } from "@/components/ToolDialogs";
 import { useLocalProxies } from "@/lib/proxy";
@@ -22,6 +23,7 @@ import { useIntegrations } from "@/state/integrations";
 import { initInvites } from "@/lib/invites";
 import { initAccountSync } from "@/lib/account";
 import { initNotifications } from "@/lib/notify";
+import { initRecovery } from "@/lib/recovery";
 import { maybeSendUsagePing } from "@/lib/usage";
 import { useLibrary } from "@/state/library";
 import { usePrefs } from "@/state/prefs";
@@ -42,6 +44,7 @@ export default function App() {
       .catch((err) => console.error("Failed to load prefs:", err))
       // After prefs, so a user who opted out is never counted.
       .then(() => {
+        void initRecovery(); // after prefs, which say whether autosave covers the project
         void maybeSendUsagePing();
         initNotifications();
         initAccountSync(); // after prefs, so a newer server copy isn't overwritten by defaults
@@ -67,6 +70,7 @@ export default function App() {
     <div className="h-full w-full flex flex-col">
       <WebBanner />
       <TopBar />
+      <RecoveryBanner />
       <SessionBanner />
       <main className="flex-1 min-h-0 flex">
         <Sidebar />

@@ -222,8 +222,8 @@ interface EditorState {
       tracks: Track[];
       clips: Record<string, Clip>;
     },
-    path: string,
-    savedAt: number,
+    path: string | null,
+    savedAt: number | null,
   ) => void;
   resetProject: () => void;
 

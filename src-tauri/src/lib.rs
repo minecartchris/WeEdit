@@ -16,6 +16,8 @@ use std::thread;
 use std::time::Duration;
 use tauri::{Emitter, Manager};
 
+mod recovery;
+
 // CREATE_NO_WINDOW: keeps spawned console programs (ffmpeg, ffprobe, net,
 // yt-dlp) from flashing a cmd window on Windows. Without this, every subprocess
 // pops a black console — and the importer/exporter spawn lots of them.
@@ -1492,6 +1494,15 @@ fn ffmpeg_cancel(export_id: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Stop every ffmpeg this app started (the page driving them is gone).
+pub(crate) fn cancel_all_ffmpeg() {
+    if let Ok(flags) = FFMPEG_CANCEL_FLAGS.lock() {
+        for flag in flags.values() {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
 #[derive(Default)]
 struct ProgressBuf {
     out_time_ms: Option<u64>,
@@ -2015,6 +2026,8 @@ pub fn run() {
             twitch_chat_download,
             twitch_chat_render,
             os_notify,
+            recovery::ui_alive,
+            recovery::take_recovery,
         ])
         .setup(|app| {
             // Locate bundled ffmpeg / ffprobe (shipped via bundle.resources).
@@ -2039,6 +2052,8 @@ pub fn run() {
                     eprintln!("deep link registration failed: {err}");
                 }
             }
+
+            recovery::init(app.handle());
 
             if cfg!(debug_assertions) {
                 app.handle().plugin(

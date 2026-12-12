@@ -68,6 +68,16 @@ export async function checkNvenc(): Promise<boolean> {
   }
 }
 
+let av1Nvenc: Promise<boolean> | null = null;
+
+/** Same probe for AV1 on the GPU (RTX 40-series and newer). Asked once per run. */
+export function checkAv1Nvenc(): Promise<boolean> {
+  av1Nvenc ??= invoke<boolean>("ffmpeg_nvenc_available", { customPath: customPath(), encoder: "av1_nvenc" }).catch(
+    () => false,
+  );
+  return av1Nvenc;
+}
+
 /**
  * Returns the audio streams found in a media file via ffprobe. Throws if
  * ffprobe isn't installed — caller should fall back to assuming single-track.

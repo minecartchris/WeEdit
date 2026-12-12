@@ -467,7 +467,8 @@ fn find_ffmpeg_binary(name: &str, custom: Option<&str>) -> Option<String> {
 
 const FFMPEG_INSTALL_HINT: &str = "ffmpeg not found. Install via `winget install ffmpeg` and restart WeEdit, or use the Locate button to point WeEdit at ffmpeg.exe.";
 
-/// Actually tries to encode one tiny frame with h264_nvenc, rather than just
+/// Actually tries to encode one tiny frame with h264_nvenc (or the NVENC
+/// `encoder` asked for), rather than just
 /// checking `ffmpeg -encoders` for the name. Listing encoders only tells us
 /// ffmpeg was *built* with NVENC support — it says nothing about whether this
 /// machine has an NVIDIA GPU/driver new enough to run it. That distinction
@@ -475,8 +476,12 @@ const FFMPEG_INSTALL_HINT: &str = "ffmpeg not found. Install via `winget install
 /// Custom) to h264_nvenc, so on any machine without working NVENC every
 /// single export failed identically no matter what the user picked.
 #[tauri::command]
-async fn ffmpeg_nvenc_available(custom_path: Option<String>) -> Result<bool, String> {
+async fn ffmpeg_nvenc_available(
+    custom_path: Option<String>,
+    encoder: Option<String>,
+) -> Result<bool, String> {
     run_blocking("ffmpeg_nvenc_available", move || {
+        let encoder = encoder.as_deref().unwrap_or("h264_nvenc");
         let bin = match find_ffmpeg_binary("ffmpeg", custom_path.as_deref()) {
             Some(b) => b,
             None => return Ok(false),
@@ -498,7 +503,7 @@ async fn ffmpeg_nvenc_available(custom_path: Option<String>) -> Result<bool, Str
                 "-pix_fmt",
                 "yuv420p",
                 "-c:v",
-                "h264_nvenc",
+                encoder,
                 "-f",
                 "null",
                 "-",

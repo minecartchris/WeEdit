@@ -2,10 +2,10 @@ import { listen } from "@tauri-apps/api/event";
 import { WebrtcProvider } from "y-webrtc";
 import { createMediaChannels, dataFrame, type MediaChannel } from "@/lib/collab/mediaChannel";
 import { getMediaStore, type MediaStore } from "@/lib/collab/mediaStore";
-import { proxyArgs } from "@/lib/proxy";
+import { av1ProxyArgs, proxyArgs } from "@/lib/proxy";
 import { isTauri } from "@/lib/platform";
 import { usePrefs } from "@/state/prefs";
-import { extractAudioTracks, ffmpegRun, ffprobeAudioStreams, type FfmpegExportProgress } from "@/lib/ffmpeg";
+import { checkAv1Nvenc, extractAudioTracks, ffmpegRun, ffprobeAudioStreams, type FfmpegExportProgress } from "@/lib/ffmpeg";
 import { useEditor } from "@/state/editor";
 import { clearTransfer, setFilesProgress, setQueued, setTransfer, useTransfers, type TransferVariant } from "@/state/transfers";
 import type { MediaItem } from "@/types";
@@ -98,6 +98,25 @@ const hinted = new Set<string>();
  * for a browser collaborator. Advertised and served exactly like media.
  */
 const extraFiles = new Map<string, { path: string; name: string; size: number; ext: string }>();
+
+/**
+ * Can this computer play a 720p60 AV1 file without stuttering? Sent along with
+ * every proxy request, so the holder may answer with the smaller AV1 copy (#56).
+ * Not every webview has an AV1 decoder, and an old laptop may have one that can't
+ * keep up, so anything short of a clear yes means H.264.
+ */
+let canPlayAv1 = false;
+async function detectAv1Playback(): Promise<void> {
+  try {
+    const info = await navigator.mediaCapabilities.decodingInfo({
+      type: "file",
+      video: { contentType: 'video/mp4; codecs="av01.0.08M.08"', width: 1280, height: 720, bitrate: 2_000_000, framerate: 60 },
+    });
+    canPlayAv1 = info.supported && info.smooth;
+  } catch {
+    canPlayAv1 = false;
+  }
+}
 
 /** Transfers we're receiving, keyed by fetchKey(hash, variant). */
 const fetches = new Map<string, FetchState>();
@@ -198,6 +217,7 @@ export async function startMediaSync(roomId: string, mainProvider: WebrtcProvide
   await store.ensureDir(cacheDir).catch(() => {});
   if (saveDir) await store.ensureDir(saveDir).catch(() => {});
   filesDone = 0;
+  await detectAv1Playback();
 
   channels = createMediaChannels(mainProvider, {
     clientId,
@@ -470,7 +490,7 @@ function hintProxies(jobs: Job[]): void {
     const chan = channels?.byClientId(holder);
     if (!chan) continue;
     hinted.add(tag);
-    chan.sendControl({ t: "prep", hash });
+    chan.sendControl({ t: "prep", hash, av1: canPlayAv1 });
   }
 }
 
@@ -630,7 +650,7 @@ function askNextHolder(f: FetchState): void {
     askNextHolder(f);
     return;
   }
-  chan.sendControl({ t: "want", id: f.transferId, hash: f.hash, variant: f.variant, offset: f.resumeFrom });
+  chan.sendControl({ t: "want", id: f.transferId, hash: f.hash, variant: f.variant, offset: f.resumeFrom, av1: canPlayAv1 });
   log("asked peer", holder, "for", f.variant, f.name, "transfer", f.transferId);
 
   if (f.offerTimer != null) clearTimeout(f.offerTimer);
@@ -681,7 +701,7 @@ function handleControl(chan: MediaChannel, msg: Record<string, unknown>): void {
       void serve(chan, msg);
       return;
     case "prep":
-      prepareProxyFor(String(msg.hash));
+      prepareProxyFor(String(msg.hash), msg.av1 === true);
       return;
     case "preparing": {
       // The holder is still encoding our proxy. That's progress, not a stall.
@@ -862,11 +882,21 @@ async function finishFetch(f: FetchState): Promise<void> {
 
 // ── Proxies (we hold the original) ───────────────────────────────────────────
 
-/** In-flight or finished proxy encodes, by content hash. Survives sessions: the files are cached on disk. */
+/**
+ * Which copy to make for a peer: AV1 when they can play it and our GPU can encode
+ * it, H.264 otherwise (including for an older WeEdit, which doesn't say).
+ */
+type ProxyCodec = "h264" | "av1";
+async function proxyCodecFor(peerPlaysAv1: boolean): Promise<ProxyCodec> {
+  return peerPlaysAv1 && (await checkAv1Nvenc()) ? "av1" : "h264";
+}
+const proxyKey = (hash: string, codec: ProxyCodec) => `${hash}:${codec}`;
+
+/** In-flight or finished proxy encodes, by proxyKey. Survives sessions: the files are cached on disk. */
 const proxyBuilds = new Map<string, Promise<{ path: string; sha: string; size: number }>>();
 /** Encodes run one at a time so a joiner's whole library doesn't swamp the CPU. */
 let proxyQueue: Promise<unknown> = Promise.resolve();
-/** Encode progress (0..1) of the proxy currently being made, by content hash. */
+/** Encode progress (0..1) of the proxy currently being made, by proxyKey. */
 const proxyProgress = new Map<string, number>();
 
 /** The original of `hash` that we hold, if any (never a proxy). */
@@ -931,53 +961,68 @@ export function fetchFile(hash: string, name: string, size: number): Promise<str
 }
 
 /** A peer told us it will want this proxy soon: start encoding it in the background. */
-function prepareProxyFor(hash: string): void {
+function prepareProxyFor(hash: string, peerPlaysAv1: boolean): void {
   if (!store?.canMakeProxies) return;
   const m = heldOriginal(hash);
   if (!m || m.kind !== "video") return;
-  ensureProxy(m).catch(() => {}); // a failure is reported when it's actually requested
+  proxyCodecFor(peerPlaysAv1)
+    .then((codec) => ensureProxy(m, codec))
+    .catch(() => {}); // a failure is reported when it's actually requested
 }
 
-function ensureProxy(m: MediaItem): Promise<{ path: string; sha: string; size: number }> {
-  const hash = m.contentHash!;
-  const existing = proxyBuilds.get(hash);
+function ensureProxy(m: MediaItem, codec: ProxyCodec): Promise<{ path: string; sha: string; size: number }> {
+  const key = proxyKey(m.contentHash!, codec);
+  const existing = proxyBuilds.get(key);
   if (existing) return existing;
-  const job = proxyQueue.then(() => buildProxy(m));
+  const job = proxyQueue.then(() => buildProxy(m, codec));
   proxyQueue = job.catch(() => {});
-  proxyBuilds.set(hash, job);
+  proxyBuilds.set(key, job);
   job.catch((err) => {
     console.error("[mediaSync] proxy encode failed for", m.name, err);
   });
   return job;
 }
 
-async function buildProxy(m: MediaItem): Promise<{ path: string; sha: string; size: number }> {
+async function buildProxy(m: MediaItem, codec: ProxyCodec): Promise<{ path: string; sha: string; size: number }> {
   const hash = m.contentHash!;
-  // Already made an editing copy of this file for our own preview? Send that.
+  const key = proxyKey(hash, codec);
+  // Already made an editing copy of this file for our own preview? Send that: it
+  // can start right away, which beats first encoding hours of video again.
   if (m.previewSrc && (await pathExists(m.previewSrc))) {
     return { path: m.previewSrc, sha: await store!.hash(m.previewSrc), size: await store!.size(m.previewSrc) };
   }
   const dir = `${cacheDir}/proxies`;
-  const out = `${dir}/${hash}.mp4`;
+  const name = codec === "av1" ? `${hash}.av1` : hash;
+  const out = `${dir}/${name}.mp4`;
 
   if (!(await pathExists(out))) {
     await store!.ensureDir(dir);
-    const tmp = `${dir}/${hash}.tmp.mp4`;
+    const tmp = `${dir}/${name}.tmp.mp4`;
     const id = `proxy-${hash.slice(0, 16)}-${Date.now()}`;
-    proxyProgress.set(hash, 0);
+    proxyProgress.set(key, 0);
     const unlisten = await listen<FfmpegExportProgress>("ffmpeg-progress", (e) => {
-      if (e.payload.id === id && e.payload.percent != null) proxyProgress.set(hash, e.payload.percent);
+      if (e.payload.id === id && e.payload.percent != null) proxyProgress.set(key, e.payload.percent);
     });
-    log("encoding proxy for", m.name);
+    log("encoding", codec, "proxy for", m.name);
     try {
-      await ffmpegRun({ args: proxyArgs(m.src, tmp), exportId: id, totalDurationSec: m.durationSec ?? 0 });
+      const encode = (args: string[]) =>
+        ffmpegRun({ args, exportId: id, totalDurationSec: m.durationSec ?? 0 });
+      if (codec === "av1") {
+        // The GPU can be out of encoder sessions (an export, OBS): fall back.
+        await encode(av1ProxyArgs(m.src, tmp)).catch((err) => {
+          console.warn("[mediaSync] AV1 proxy failed, using H.264:", err);
+          return encode(proxyArgs(m.src, tmp));
+        });
+      } else {
+        await encode(proxyArgs(m.src, tmp));
+      }
       await store!.rename(tmp, out);
     } catch (err) {
       store!.remove(tmp).catch(() => {});
       throw err;
     } finally {
       unlisten();
-      proxyProgress.delete(hash);
+      proxyProgress.delete(key);
     }
     log("proxy ready for", m.name);
   }
@@ -1021,10 +1066,11 @@ async function serve(chan: MediaChannel, msg: Record<string, unknown>): Promise<
     let sha: string | undefined;
 
     if (variant === "proxy") {
+      const codec = await proxyCodecFor(msg.av1 === true);
       // Keep the receiver posted while ffmpeg works, so it neither times the
       // request out nor shows a frozen row.
       const ping = () => {
-        const percent = proxyProgress.get(hash) ?? 0;
+        const percent = proxyProgress.get(proxyKey(hash, codec)) ?? 0;
         chan.sendControl({ t: "preparing", id: transferId, percent });
         setTransfer(upKey, { prepPercent: percent });
       };
@@ -1032,12 +1078,12 @@ async function serve(chan: MediaChannel, msg: Record<string, unknown>): Promise<
       const timer = window.setInterval(ping, PREPARING_PING_MS);
       try {
         if (!store?.canMakeProxies) throw new Error("this peer can't make proxies");
-        const proxy = await ensureProxy(local);
+        const proxy = await ensureProxy(local, codec);
         path = proxy.path;
         size = proxy.size;
         sha = proxy.sha;
       } catch {
-        proxyBuilds.delete(hash); // let a later request try again
+        proxyBuilds.delete(proxyKey(hash, codec)); // let a later request try again
         if (chan.channel.readyState === "open") {
           chan.sendControl({ t: "deny", id: transferId, reason: "proxy unavailable" });
         }

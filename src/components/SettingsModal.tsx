@@ -285,6 +285,7 @@ function AutosaveSection() {
 
 function PlaybackSection() {
   const on = usePrefs((s) => s.useLocalProxies);
+  const cpuPercent = usePrefs((s) => s.optimizeCpuPercent);
   const setPref = usePrefs((s) => s.setPref);
   if (!isTauri()) return null;
   return (
@@ -295,6 +296,24 @@ function PlaybackSection() {
           hint="Make a small 720p editing copy of videos over 1 GB or above 1080p and play that in the preview. Export always uses the original."
         >
           <Toggle on={on} onChange={(v) => setPref("useLocalProxies", v)} />
+        </Row>
+        <Row
+          label="CPU limit while optimizing"
+          hint="The most of this computer's CPU that optimizing videos may use. At 100% it uses whatever other programs leave free. Changes apply right away."
+        >
+          <div className="flex items-center gap-2">
+            <input
+              type="range"
+              min={10}
+              max={100}
+              step={5}
+              value={cpuPercent}
+              aria-label="CPU limit while optimizing"
+              onChange={(e) => setPref("optimizeCpuPercent", Number(e.target.value))}
+              className="w-32 accent-we-teal"
+            />
+            <span className="w-9 text-right text-xs tabular-nums text-we-ink">{cpuPercent}%</span>
+          </div>
         </Row>
       </div>
     </Section>

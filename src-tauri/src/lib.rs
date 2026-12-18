@@ -16,6 +16,7 @@ use std::thread;
 use std::time::Duration;
 use tauri::{Emitter, Manager};
 
+mod cpu_limit;
 mod recovery;
 
 // CREATE_NO_WINDOW: keeps spawned console programs (ffmpeg, ffprobe, net,
@@ -23,6 +24,9 @@ mod recovery;
 // pops a black console — and the importer/exporter spawn lots of them.
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+// Other programs (and WeEdit itself) get the CPU first.
+#[cfg(windows)]
+const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
 
 /// Builds a `Command` that won't open a console window on Windows. Every
 /// subprocess in this file goes through here instead of `Command::new` so the
@@ -1270,6 +1274,9 @@ struct ExportEvent {
 /// the child) runs on Tauri's blocking thread pool so it doesn't freeze the
 /// IPC. Cancellation is cooperative: the cancel command flips an AtomicBool
 /// that this task polls every 100ms.
+///
+/// `background` is for work the user isn't waiting on (editing copies): it runs
+/// at a lower priority and within the CPU limit from the settings.
 #[tauri::command]
 async fn ffmpeg_run(
     app: tauri::AppHandle,
@@ -1277,9 +1284,11 @@ async fn ffmpeg_run(
     export_id: String,
     total_duration_sec: f32,
     custom_path: Option<String>,
+    background: Option<bool>,
 ) -> Result<(), String> {
+    let background = background.unwrap_or(false);
     run_blocking("ffmpeg_run", move || {
-        ffmpeg_run_blocking(app, args, export_id, total_duration_sec, custom_path)
+        ffmpeg_run_blocking(app, args, export_id, total_duration_sec, custom_path, background)
     })
     .await
 }
@@ -1322,6 +1331,7 @@ fn ffmpeg_run_blocking(
     export_id: String,
     total_duration_sec: f32,
     custom_path: Option<String>,
+    background: bool,
 ) -> Result<(), String> {
     let bin = find_ffmpeg_binary("ffmpeg", custom_path.as_deref())
         .ok_or_else(|| FFMPEG_INSTALL_HINT.to_string())?;
@@ -1334,12 +1344,19 @@ fn ffmpeg_run_blocking(
     full_args.push("-progress".to_string());
     full_args.push("pipe:1".to_string());
 
-    let mut child = command(&bin)
+    let mut cmd = command(&bin);
+    #[cfg(windows)]
+    if background {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+    }
+    let mut child = cmd
         .args(&full_args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Failed to spawn ffmpeg at {bin}: {e}"))?;
+    let mut throttle = background.then(|| cpu_limit::Throttle::new(&child));
 
     let stdout = child.stdout.take().ok_or("Failed to capture stdout")?;
     let stderr = child.stderr.take().ok_or("Failed to capture stderr")?;
@@ -1416,7 +1433,10 @@ fn ffmpeg_run_blocking(
                         Err(e) => return Err(format!("ffmpeg wait after kill failed: {e}")),
                     }
                 }
-                thread::sleep(Duration::from_millis(100));
+                match throttle.as_mut() {
+                    Some(t) => t.wait(&child),
+                    None => thread::sleep(Duration::from_millis(100)),
+                }
             }
             Err(e) => return Err(format!("ffmpeg try_wait failed: {e}")),
         }
@@ -2019,6 +2039,7 @@ pub fn run() {
             ffmpeg_nvenc_available,
             ffmpeg_run,
             ffmpeg_cancel,
+            cpu_limit::set_background_cpu_limit,
             ffmpeg_detect_silence,
             whisper_check,
             whisper_transcribe,

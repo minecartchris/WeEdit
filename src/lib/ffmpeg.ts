@@ -131,6 +131,8 @@ export async function ffmpegRun(args: {
   args: string[];
   exportId: string;
   totalDurationSec: number;
+  /** Work nobody is waiting on: low priority, and within the CPU limit in Settings. */
+  background?: boolean;
 }): Promise<void> {
   await invoke("ffmpeg_run", { ...args, customPath: customPath() });
 }

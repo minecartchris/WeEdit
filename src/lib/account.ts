@@ -16,7 +16,7 @@ const API = `${COLLAB_API}/account`;
 const STORE_KEY = "weedit.account";
 
 /** Settings that follow you between devices. Device-specific ones (tool paths,
- *  panel sizes, download folders, custom sound files) stay local. */
+ *  panel sizes, download folders, custom sound files, the CPU limit) stay local. */
 export const SYNCED_PREFS = [
   "theme",
   "positionUnit",

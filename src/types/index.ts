@@ -284,6 +284,8 @@ export interface UiPrefs {
   shareUsageStats: boolean;
   /** Play big local videos from a small editing copy (proxy) in the preview. */
   useLocalProxies: boolean;
+  /** Most CPU that making those copies may use, in percent of the whole CPU (#70). */
+  optimizeCpuPercent: number;
   /** whisper.cpp CLI for auto-captions; null = look on PATH. */
   whisperPath: string | null;
   /** Caption language code ("auto", "en", "de"…). */

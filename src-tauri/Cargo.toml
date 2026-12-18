@@ -50,3 +50,14 @@ tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 # itself uses, since the types have to match.
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.38"
+# Job objects, which cap the CPU that background encodes use (src/cpu_limit.rs).
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_JobObjects",
+  "Win32_System_Threading",
+] }
+
+# Pausing and resuming a process, for the same limit on macOS and Linux.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

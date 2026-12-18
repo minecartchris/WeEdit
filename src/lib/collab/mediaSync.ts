@@ -1,11 +1,10 @@
-import { listen } from "@tauri-apps/api/event";
 import { WebrtcProvider } from "y-webrtc";
 import { createMediaChannels, dataFrame, type MediaChannel } from "@/lib/collab/mediaChannel";
 import { getMediaStore, type MediaStore } from "@/lib/collab/mediaStore";
-import { av1ProxyArgs, proxyArgs } from "@/lib/proxy";
+import { av1ProxyArgs, encodeWhileWanted, proxyArgs } from "@/lib/proxy";
 import { isTauri } from "@/lib/platform";
 import { usePrefs } from "@/state/prefs";
-import { checkAv1Nvenc, extractAudioTracks, ffmpegRun, ffprobeAudioStreams, type FfmpegExportProgress } from "@/lib/ffmpeg";
+import { checkAv1Nvenc, extractAudioTracks, ffprobeAudioStreams } from "@/lib/ffmpeg";
 import { useEditor } from "@/state/editor";
 import { clearTransfer, setFilesProgress, setQueued, setTransfer, useTransfers, type TransferVariant } from "@/state/transfers";
 import type { MediaItem } from "@/types";
@@ -978,6 +977,10 @@ function ensureProxy(m: MediaItem, codec: ProxyCodec): Promise<{ path: string; s
   proxyQueue = job.catch(() => {});
   proxyBuilds.set(key, job);
   job.catch((err) => {
+    if (!heldOriginal(m.contentHash!)) {
+      proxyBuilds.delete(key); // removed from the project meanwhile; start over if it returns
+      return;
+    }
     console.error("[mediaSync] proxy encode failed for", m.name, err);
   });
   return job;
@@ -1000,13 +1003,16 @@ async function buildProxy(m: MediaItem, codec: ProxyCodec): Promise<{ path: stri
     const tmp = `${dir}/${name}.tmp.mp4`;
     const id = `proxy-${hash.slice(0, 16)}-${Date.now()}`;
     proxyProgress.set(key, 0);
-    const unlisten = await listen<FfmpegExportProgress>("ffmpeg-progress", (e) => {
-      if (e.payload.id === id && e.payload.percent != null) proxyProgress.set(key, e.payload.percent);
-    });
     log("encoding", codec, "proxy for", m.name);
     try {
       const encode = (args: string[]) =>
-        ffmpegRun({ args, exportId: id, totalDurationSec: m.durationSec ?? 0 });
+        encodeWhileWanted({
+          args,
+          id,
+          durationSec: m.durationSec ?? 0,
+          wanted: () => heldOriginal(hash) != null,
+          onProgress: (pct) => proxyProgress.set(key, pct),
+        });
       if (codec === "av1") {
         // The GPU can be out of encoder sessions (an export, OBS): fall back.
         await encode(av1ProxyArgs(m.src, tmp)).catch((err) => {
@@ -1021,7 +1027,6 @@ async function buildProxy(m: MediaItem, codec: ProxyCodec): Promise<{ path: stri
       store!.remove(tmp).catch(() => {});
       throw err;
     } finally {
-      unlisten();
       proxyProgress.delete(key);
     }
     log("proxy ready for", m.name);

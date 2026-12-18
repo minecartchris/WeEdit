@@ -1,6 +1,6 @@
 import { isTauri } from "@/lib/platform";
-import { extractAudioTracks, ffprobeAudioStreams } from "@/lib/ffmpeg";
-import type { AudioTrackInfo, MediaItem, MediaKind } from "@/types";
+import { extractAudioTracks, ffprobeMedia, type AudioStreamInfo } from "@/lib/ffmpeg";
+import type { AudioTrackInfo, MediaChapter, MediaItem, MediaKind } from "@/types";
 
 const VIDEO_EXT = ["mp4", "mkv", "mov", "webm", "avi", "ts", "m4v"];
 const IMAGE_EXT = ["png", "jpg", "jpeg", "webp", "gif", "bmp"];
@@ -107,7 +107,8 @@ export async function importFile(file: File): Promise<MediaItem | null> {
  * Imports a file from disk into a MediaItem with thumbnail + metadata.
  *
  * - For videos: HTML5 video element for duration/dimensions/thumbnail, then
- *   ffprobe to detect multiple audio streams. If >1 audio stream, ffmpeg
+ *   ffprobe for markers saved in the file (OBS) and multiple audio streams. If
+ *   >1 audio stream, ffmpeg
  *   extracts each to its own file so PreviewStage can mute them individually.
  *   ffmpeg/ffprobe are best-effort — missing binaries means single-track only.
  */
@@ -124,43 +125,55 @@ export async function importPath(path: string, existingId?: string): Promise<Med
 
   if (kind === "video") {
     const base = await probeVideo(id, name, path, url);
-    const tracks = await detectAndExtractAudioTracks(id, path);
-    if (tracks && tracks.length > 1) base.audioTracks = tracks;
+    try {
+      const { audioStreams, chapters } = await ffprobeMedia(path);
+      const markers = recordedMarkers(chapters);
+      if (markers.length > 0) base.chapters = markers;
+      const tracks = await extractTracks(id, path, audioStreams);
+      if (tracks && tracks.length > 1) base.audioTracks = tracks;
+    } catch (err) {
+      // ffmpeg/ffprobe missing or extraction failed — degrade to single-track.
+      console.warn(`Probing ${path} failed:`, err);
+    }
     return base;
   }
   if (kind === "image") return probeImage(id, name, path, url);
   return probeAudio(id, name, path, url);
 }
 
-async function detectAndExtractAudioTracks(
+/**
+ * The markers someone set in a recording. A chapter list has to begin at 0:00,
+ * so OBS puts a "Start" chapter there by itself; that one isn't theirs.
+ */
+function recordedMarkers(chapters: Array<{ sec: number; title: string | null }>): MediaChapter[] {
+  return chapters
+    .map((c, i) => ({ sec: c.sec, label: c.title?.trim() || `Marker ${i + 1}` }))
+    .filter((c) => !(c.sec < 0.01 && c.label === "Start"));
+}
+
+async function extractTracks(
   mediaId: string,
   sourcePath: string,
+  streams: AudioStreamInfo[],
 ): Promise<AudioTrackInfo[] | null> {
-  try {
-    const streams = await ffprobeAudioStreams(sourcePath);
-    if (streams.length <= 1) return null; // single-track muxed audio is fine as-is
-    const extracted = await extractAudioTracks({
-      sourcePath,
-      mediaId,
-      trackCount: streams.length,
-    });
-    // Merge ffprobe metadata with extracted filepaths by index.
-    const byIndex = new Map(extracted.map((e) => [e.index, e.filepath]));
-    return streams.map((s) => ({
-      index: s.index,
-      codec: s.codec,
-      channels: s.channels,
-      language: s.language,
-      title: s.title,
-      handlerName: s.handlerName,
-      filepath: byIndex.get(s.index) ?? "",
-      muted: false,
-    }));
-  } catch (err) {
-    // ffmpeg/ffprobe missing or extraction failed — degrade to single-track.
-    console.warn(`Multi-track audio probe failed for ${sourcePath}:`, err);
-    return null;
-  }
+  if (streams.length <= 1) return null; // single-track muxed audio is fine as-is
+  const extracted = await extractAudioTracks({
+    sourcePath,
+    mediaId,
+    trackCount: streams.length,
+  });
+  // Merge ffprobe metadata with extracted filepaths by index.
+  const byIndex = new Map(extracted.map((e) => [e.index, e.filepath]));
+  return streams.map((s) => ({
+    index: s.index,
+    codec: s.codec,
+    channels: s.channels,
+    language: s.language,
+    title: s.title,
+    handlerName: s.handlerName,
+    filepath: byIndex.get(s.index) ?? "",
+    muted: false,
+  }));
 }
 
 function probeVideo(

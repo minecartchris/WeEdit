@@ -3,6 +3,13 @@
 
 export type MediaKind = "video" | "image" | "audio";
 
+/** A marker saved inside a media file, e.g. one set in OBS while recording (#69). */
+export interface MediaChapter {
+  /** Position in the source file, in seconds. */
+  sec: number;
+  label: string;
+}
+
 export interface AudioTrackInfo {
   /** Index among audio streams (0, 1, 2…) — matches ffmpeg `-map 0:a:N`. */
   index: number;
@@ -44,6 +51,8 @@ export interface MediaItem {
    * independently. Undefined for single-audio videos and other media.
    */
   audioTracks?: AudioTrackInfo[];
+  /** Markers found in the file; they join the timeline's when it's placed there. */
+  chapters?: MediaChapter[];
   importedAt: number;
   /**
    * Content hash (streamed sha256) of the source file. The cross-peer identity

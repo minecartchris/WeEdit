@@ -595,9 +595,19 @@ struct AudioStreamInfo {
 #[serde(rename_all = "camelCase")]
 struct ProbeResult {
     audio_streams: Vec<AudioStreamInfo>,
+    chapters: Vec<ChapterInfo>,
 }
 
-/// Probes a video file with ffprobe and returns audio-stream metadata only.
+/// A named point in a media file. OBS saves the markers set while recording as
+/// chapters (Hybrid MP4/MOV).
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChapterInfo {
+    sec: f64,
+    title: Option<String>,
+}
+
+/// Probes a video file with ffprobe and returns its audio streams and chapters.
 /// Empty list = "ffprobe not available" (the caller can fall back to the
 /// HTML5-element probe path and assume single mixed audio).
 #[tauri::command]
@@ -623,6 +633,7 @@ fn ffprobe_audio_streams_blocking(
             "-v", "error",
             "-show_streams",
             "-select_streams", "a",
+            "-show_chapters",
             "-of", "json",
             &path,
         ])
@@ -657,8 +668,15 @@ fn ffprobe_audio_streams_blocking(
         handler_name_upper: Option<String>,
     }
     #[derive(serde::Deserialize)]
+    struct FfprobeChapter {
+        start_time: Option<String>,
+        tags: Option<FfprobeTags>,
+    }
+    #[derive(serde::Deserialize)]
     struct FfprobeOutput {
         streams: Vec<FfprobeStream>,
+        #[serde(default)]
+        chapters: Vec<FfprobeChapter>,
     }
 
     let parsed: FfprobeOutput = serde_json::from_slice(&output.stdout)
@@ -691,7 +709,18 @@ fn ffprobe_audio_streams_blocking(
         })
         .collect();
 
-    Ok(ProbeResult { audio_streams })
+    let chapters = parsed
+        .chapters
+        .into_iter()
+        .filter_map(|c| {
+            Some(ChapterInfo {
+                sec: c.start_time?.parse().ok()?,
+                title: c.tags.and_then(|t| t.title.or(t.title_upper)),
+            })
+        })
+        .collect();
+
+    Ok(ProbeResult { audio_streams, chapters })
 }
 
 #[derive(serde::Serialize)]

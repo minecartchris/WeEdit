@@ -52,6 +52,26 @@ function snapshot(s: EditorState): Snapshot {
   };
 }
 
+/**
+ * The project with the markers saved in `clip`'s file (OBS) added where they
+ * fall on the timeline (#69). Only when the file's first clip is placed, so
+ * using the same recording again doesn't scatter copies of them around.
+ */
+function withRecordedMarkers(s: EditorState, clip: Clip): ProjectMeta {
+  if (clip.kind === "text") return s.project;
+  const chapters = s.media.find((m) => m.id === clip.mediaId)?.chapters;
+  if (!chapters?.length) return s.project;
+  if (Object.values(s.clips).some((c) => c.kind !== "text" && c.mediaId === clip.mediaId)) return s.project;
+  const existing = s.project.markers ?? [];
+  const added = chapters
+    .filter((c) => c.sec >= clip.sourceInSec && c.sec <= clip.sourceInSec + clip.durationSec)
+    .map((c) => ({ id: crypto.randomUUID(), sec: clip.startSec + c.sec - clip.sourceInSec, label: c.label }))
+    // Already there when the clip was deleted and put back in the same place.
+    .filter((c) => !existing.some((m) => m.label === c.label && Math.abs(m.sec - c.sec) < 0.01));
+  if (added.length === 0) return s.project;
+  return { ...s.project, markers: [...existing, ...added].sort((a, b) => a.sec - b.sec) };
+}
+
 function withHistory<T extends object>(
   s: EditorState,
   patch: T,
@@ -553,6 +573,7 @@ export const useEditor = create<EditorState>((set, get) => ({
   addClip: (clip) =>
     set((s) =>
       withHistory(s, {
+        project: withRecordedMarkers(s, clip),
         clips: { ...s.clips, [clip.id]: clip },
         tracks: s.tracks.map((t) =>
           t.id === clip.trackId ? { ...t, clipIds: [...t.clipIds, clip.id] } : t,

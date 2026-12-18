@@ -17,6 +17,7 @@ interface RawAudioStreamInfo {
 }
 
 interface ProbeResult {
+  chapters: Array<{ sec: number; title: string | null }>;
   audioStreams: RawAudioStreamInfo[];
 }
 
@@ -79,15 +80,17 @@ export function checkAv1Nvenc(): Promise<boolean> {
 }
 
 /**
- * Returns the audio streams found in a media file via ffprobe. Throws if
- * ffprobe isn't installed — caller should fall back to assuming single-track.
+ * Returns the audio streams and chapters found in a media file via ffprobe.
+ * Throws if ffprobe isn't installed — caller should fall back to assuming
+ * single-track.
  */
+export function ffprobeMedia(path: string): Promise<ProbeResult> {
+  return invoke<ProbeResult>("ffprobe_audio_streams", { path, customPath: customPath() });
+}
+
+/** Just the audio streams of `ffprobeMedia`. */
 export async function ffprobeAudioStreams(path: string): Promise<AudioStreamInfo[]> {
-  const result = await invoke<ProbeResult>("ffprobe_audio_streams", {
-    path,
-    customPath: customPath(),
-  });
-  return result.audioStreams;
+  return (await ffprobeMedia(path)).audioStreams;
 }
 
 /**

@@ -18,7 +18,7 @@
     --we-hover: 241 245 249;
     --we-timeline: 15 23 42;
     --we-trackHead: 243 244 246;
-    --we-stage: 0 0 0;
+    --we-stage: 58 61 68; /* lighter than the black video frame, so its edge shows */
     --we-scrollbar: 209 213 219;
     --we-scrollbar-hover: 156 163 175;
   }
@@ -33,7 +33,7 @@
     --we-hover: 44 47 54;
     --we-timeline: 8 10 16;
     --we-trackHead: 35 37 42;
-    --we-stage: 0 0 0;
+    --we-stage: 58 61 68; /* lighter than the black video frame, so its edge shows */
     --we-scrollbar: 71 76 84;
     --we-scrollbar-hover: 100 106 116;
   }

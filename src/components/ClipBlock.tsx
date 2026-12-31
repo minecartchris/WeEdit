@@ -21,6 +21,7 @@ import {
 import { useCollab } from "@/state/collab";
 import { useEditor } from "@/state/editor";
 import { usePrefs } from "@/state/prefs";
+import { Filmstrip } from "@/components/Filmstrip";
 import { useWaveform } from "@/lib/waveform";
 import { replaceMediaFile } from "@/lib/relink";
 import { useIsMediaMissing } from "@/state/missingMedia";
@@ -413,7 +414,7 @@ export function ClipBlock({ clip, pxPerSec }: ClipBlockProps) {
       />
 
       <div className="flex-1 min-w-0 relative cursor-grab active:cursor-grabbing">
-        <ClipBackground clip={clip} sourceMedia={sourceMedia} width={width} />
+        <ClipBackground clip={clip} sourceMedia={sourceMedia} width={width} missing={missing} />
         {editingText && clip.kind === "text" ? (
           <InlineTextEditor
             initialValue={(clip as TextClip).text}
@@ -604,16 +605,21 @@ function ClipBackground({
   clip,
   sourceMedia,
   width,
+  missing,
 }: {
   clip: Clip;
   sourceMedia: MediaItem | undefined;
   width: number;
+  missing: boolean;
 }) {
   if (clip.kind === "audio") {
     return <Waveform clip={clip as MediaClip} sourceMedia={sourceMedia} width={width} />;
   }
   if (clip.kind === "text") {
     return null;
+  }
+  if (clip.kind === "video" && sourceMedia?.src && !missing) {
+    return <Filmstrip clip={clip} media={sourceMedia} />;
   }
   if (sourceMedia?.thumbnail) {
     return (

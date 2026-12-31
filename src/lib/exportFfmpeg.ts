@@ -8,6 +8,14 @@
 // source path. Each video clip gets its own `-i` that seeks straight to the
 // clip (see `ensureClipInput`).
 
+import {
+  layerOrder,
+  resolveOpacity,
+  resolveSpeed,
+  sourceOffsetAt,
+  sourceSpan,
+  speedKnots,
+} from "@/lib/clips";
 import type {
   AudioTrackInfo,
   Clip,
@@ -173,7 +181,7 @@ function compileTimeline(input: ExportInputs, opts: ExportOptions): CompiledExpo
       ensureSrcInput(m);
       return mediaSrcInput.get(m.id)!;
     }
-    const span = clip.durationSec * (clip.speed ?? 1);
+    const span = sourceSpan(clip);
     const key = `${m.id}|${clip.sourceInSec.toFixed(3)}|${span.toFixed(3)}`;
     const known = clipInput.get(key);
     if (known !== undefined) return known;
@@ -226,25 +234,30 @@ function compileTimeline(input: ExportInputs, opts: ExportOptions): CompiledExpo
     parts.push(`color=c=black:s=${opts.width}x${opts.height}:d=${totalDur.toFixed(3)}:r=${opts.fps}[bg0]`);
   }
 
-  const videoClips = wantVideo ? collectVideoClipsByZOrder(tracks, clips, media) : [];
+  const layers = wantVideo ? collectLayers(tracks, clips, media) : [];
   let bgLabel = "bg0";
   let vCounter = 0;
-  for (const { clip, media: m } of videoClips) {
+  let tCounter = 0;
+  for (const layer of layers) {
+    if ("text" in layer) {
+      drawText(layer.text);
+      continue;
+    }
+    const { clip, media: m } = layer;
     const inputIdx = m.kind === "video" ? ensureClipInput(clip, m, true) : mediaSrcInput.get(m.id);
     if (inputIdx === undefined) continue;
     const inLabel = `[${inputIdx}:v]`;
     const prepared = `vp${vCounter++}`;
 
-    // Speed: grab `durationSec * speed` of source, then setpts/speed compresses
-    // (or stretches) it to occupy durationSec on the timeline. Images ignore it.
-    const speed = m.kind === "image" ? 1 : clip.speed ?? 1;
-    const sourceSpan = clip.durationSec * speed;
+    // Speed: grab the source the clip covers, then setpts compresses (or
+    // stretches) it to occupy durationSec on the timeline. Images ignore it.
+    const span = sourceSpan(clip);
     const head =
       m.kind === "image"
         ? `${inLabel}loop=loop=-1:size=1,trim=duration=${clip.durationSec.toFixed(3)}`
         : seekedInputs.has(inputIdx)
-        ? `${inLabel}trim=duration=${sourceSpan.toFixed(3)}` // the input already starts at sourceInSec
-        : `${inLabel}trim=start=${clip.sourceInSec.toFixed(3)}:duration=${sourceSpan.toFixed(3)}`;
+        ? `${inLabel}trim=duration=${span.toFixed(3)}` // the input already starts at sourceInSec
+        : `${inLabel}trim=start=${clip.sourceInSec.toFixed(3)}:duration=${span.toFixed(3)}`;
 
     // Crop hides a percentage of each edge of the stage-sized box, like the
     // preview's clip-path on the (object-contain) media element. It used to
@@ -283,7 +296,15 @@ function compileTimeline(input: ExportInputs, opts: ExportOptions): CompiledExpo
     // full opacity needs no filter at all — which is what the graph emitted
     // `colorchannelmixer=aa=1.000` for, paying the whole round trip for a
     // no-op.
-    const opacityFilter = clip.opacity < 0.999 ? `,lut=a=val*${clip.opacity.toFixed(3)}` : "";
+    // Keyframed opacity is the exception: only colorchannelmixer takes a new
+    // value every frame, so those clips do pay for the round trip.
+    const opacityTrack = transformTrack(clip, "opacity", clip.opacity);
+    const opacityFilter =
+      opacityTrack.constant === null
+        ? animatedOpacityFilter(clip, `op${vCounter}`, opts.fps)
+        : opacityTrack.constant < 0.999
+        ? `,lut=a=val*${opacityTrack.constant.toFixed(3)}`
+        : "";
 
     // Timeline placement. The obvious way to move a clip to its start time is
     // `setpts=PTS+start/TB`, but that leaves the overlay's second input with no
@@ -315,7 +336,7 @@ function compileTimeline(input: ExportInputs, opts: ExportOptions): CompiledExpo
     const overlayY = placed ? placed.overlayY : `(main_h*${pctExpr(yTrack, overlayTime)})-(overlay_h/2)`;
 
     parts.push(
-      `${head},setpts=(PTS-STARTPTS)/${speed.toFixed(6)},` +
+      `${head},${m.kind === "image" ? "setpts=PTS-STARTPTS" : retimeVideo(clip)},` +
         (gpuFramesInputs.has(inputIdx) && m.width && m.height
           ? // Drop to the output rate and fit to the canvas on the GPU, then
             // copy only those frames down for the CPU compositing below.
@@ -334,14 +355,9 @@ function compileTimeline(input: ExportInputs, opts: ExportOptions): CompiledExpo
     bgLabel = nextBg;
   }
 
-  // ── 3. Text overlays drawn on top of the video composite. ──
-  const textClips: TextClip[] = (
-    wantVideo ? (Object.values(clips).filter((c) => c.kind === "text") as TextClip[]) : []
-  ).sort(
-    (a, b) => a.startSec - b.startSec,
-  );
-  let lastVideoLabel = bgLabel;
-  textClips.forEach((tc, i) => {
+  // ── 3. Text, drawn onto whatever the layers below it have composed. ──
+  function drawText(tc: TextClip) {
+    const i = tCounter++;
     const text = escapeDrawText(tc.text || " ");
     const colorArg = `${tc.color.replace(/^#/, "0x")}`;
     // Text clips carry keyframes too, and hit the same bug; `drawtext`
@@ -367,17 +383,17 @@ function compileTimeline(input: ExportInputs, opts: ExportOptions): CompiledExpo
         `color=c=black@0:s=${opts.width}x${opts.height}:r=${opts.fps}:d=${tc.durationSec.toFixed(3)},format=yuva420p,` +
           `drawtext=fontfile='${fontPath}':text='${text}':expansion=none:x='(w-text_w)/2':y='h/2${textBaselineShift(tc.text)}':fontsize=${Math.max(8, Math.round(baseSize))}:fontcolor=${colorArg}:shadowx=2:shadowy=2:shadowcolor=black@0.6` +
           `${p.filter}${delay}[tl${i + 1}]`,
-        `[${lastVideoLabel}][tl${i + 1}]overlay=x='${p.overlayX}':y='${p.overlayY}':${enable}[${newLabel}]`,
+        `[${bgLabel}][tl${i + 1}]overlay=x='${p.overlayX}':y='${p.overlayY}':${enable}[${newLabel}]`,
       );
-      lastVideoLabel = newLabel;
+      bgLabel = newLabel;
       return;
     }
     const fontsize = Math.max(8, Math.round(baseSize * tt.scale.initial));
     parts.push(
-      `[${lastVideoLabel}]drawtext=fontfile='${fontPath}':text='${text}':expansion=none:x='${xExpr}':y='${yExpr}':fontsize=${fontsize}:fontcolor=${colorArg}:shadowx=2:shadowy=2:shadowcolor=black@0.6:enable='between(t,${tc.startSec.toFixed(3)},${(tc.startSec + tc.durationSec).toFixed(3)})'[${newLabel}]`,
+      `[${bgLabel}]drawtext=fontfile='${fontPath}':text='${text}':expansion=none:x='${xExpr}':y='${yExpr}':fontsize=${fontsize}:fontcolor=${colorArg}:shadowx=2:shadowy=2:shadowcolor=black@0.6:enable='between(t,${tc.startSec.toFixed(3)},${(tc.startSec + tc.durationSec).toFixed(3)})'[${newLabel}]`,
     );
-    lastVideoLabel = newLabel;
-  });
+    bgLabel = newLabel;
+  }
 
   // ── 4. Audio mix. ──
   // A video's sound is read through audio-only inputs shared by every clip
@@ -395,7 +411,7 @@ function compileTimeline(input: ExportInputs, opts: ExportOptions): CompiledExpo
       if (!m || !readsVideoAudio(mc, m, tracks)) continue;
       const from = mc.sourceInSec;
       const list = byMedia.get(m.id) ?? [];
-      list.push({ clip: mc, m, from, to: from + mc.durationSec * (mc.speed ?? 1) });
+      list.push({ clip: mc, m, from, to: from + sourceSpan(mc) });
       byMedia.set(m.id, list);
     }
     for (const list of byMedia.values()) {
@@ -471,7 +487,7 @@ function compileTimeline(input: ExportInputs, opts: ExportOptions): CompiledExpo
     return { args, totalDurationSec: totalDur, hasAudio: true };
   }
   args.push("-filter_complex", parts.join(";"));
-  args.push("-map", `[${lastVideoLabel}]`);
+  args.push("-map", `[${bgLabel}]`);
   if (audioOutLabel) {
     args.push("-map", audioOutLabel);
     args.push(...audioCodecArgs);
@@ -562,21 +578,19 @@ function compileAudio(ctx: AudioCompileCtx): string | null {
     if (!hasVolumeKeyframes && effVolume <= 0) continue;
 
     const startSec = Math.max(0, mc.startSec);
-    // Speed: trim `durationSec * speed` of source, then retime to durationSec.
-    // Pitch preserved → atempo (sample-rate agnostic); pitch follows → asetrate
-    // (tape effect; assumes 48 kHz, the norm for screen/Twitch captures).
-    const speed = mc.speed ?? 1;
-    const pitchPreserved = mc.pitchPreserved ?? true;
-    const speedFilter =
-      speed === 1
-        ? ""
-        : pitchPreserved
-        ? atempoChain(speed)
-        : `asetrate=${Math.round(AUDIO_RATE * speed)},aresample=${AUDIO_RATE}`;
+    // Speed: trim the source the clip covers, then retime it to durationSec.
+    const span = sourceSpan(mc).toFixed(3);
+    const ramped = (mc.speedKeyframes?.length ?? 0) > 0;
+    const speedFilter = ramped ? "" : speedFilterFor(mc, mc.speed ?? 1);
     const retime = `asetpts=PTS-STARTPTS` + (speedFilter ? `,${speedFilter}` : "");
-    const span = (mc.durationSec * speed).toFixed(3);
-    const trimFrom = (start: number) => `atrim=start=${start.toFixed(3)}:duration=${span},${retime}`;
-    const trim = trimFrom(mc.sourceInSec);
+    /** The clip's audio from input pad `src`, cut from `start` and retimed; returns its label. */
+    const readAudio = (src: string, start: number): string => {
+      const out = next("at");
+      const cut = `[${src}]atrim=start=${start.toFixed(3)}:duration=${span},${retime}`;
+      if (ramped) rampAudio(parts, cut, mc, out, next);
+      else parts.push(`${cut}[${out}]`);
+      return out;
+    };
     // Volume keyframes animate the same way the transform ones do. `t` inside
     // this filter is clip-relative: the atrim/asetpts above zeroed the PTS, and
     // the timeline delay is added afterwards by placeOnTimeline.
@@ -592,7 +606,7 @@ function compileAudio(ctx: AudioCompileCtx): string | null {
       const inputIdx = mediaSrcInput.get(m.id);
       if (inputIdx === undefined) continue;
       const out = next("ac");
-      parts.push(`[${inputIdx}:a]${trim},${volume},${AUDIO_FORMAT}[${out}]`);
+      parts.push(`[${readAudio(`${inputIdx}:a`, mc.sourceInSec)}]${volume},${AUDIO_FORMAT}[${out}]`);
       audioOutLabels.push(`[${placeOnTimeline(parts, out, startSec, next)}]`);
       continue;
     }
@@ -609,13 +623,10 @@ function compileAudio(ctx: AudioCompileCtx): string | null {
 
       const perTrack: string[] = [];
       for (const t of live) {
-        const trimmed = next("at");
         const fileIdx = audioTrackInput.get(`${m.id}:${t.index}`);
         const src = fileIdx === undefined ? clipAudio(mc) : undefined;
-        if (fileIdx !== undefined) parts.push(`[${fileIdx}:a]${trim}[${trimmed}]`);
-        else if (src) parts.push(`[${src.idx}:a:${t.index}]${trimFrom(src.startSec)}[${trimmed}]`);
-        else continue;
-        perTrack.push(`[${trimmed}]`);
+        if (fileIdx !== undefined) perTrack.push(`[${readAudio(`${fileIdx}:a`, mc.sourceInSec)}]`);
+        else if (src) perTrack.push(`[${readAudio(`${src.idx}:a:${t.index}`, src.startSec)}]`);
       }
       if (perTrack.length === 0) continue;
 
@@ -637,7 +648,7 @@ function compileAudio(ctx: AudioCompileCtx): string | null {
       const src = clipAudio(mc);
       if (src === undefined) continue;
       const out = next("ac");
-      parts.push(`[${src.idx}:a]${trimFrom(src.startSec)},${volume},${AUDIO_FORMAT}[${out}]`);
+      parts.push(`[${readAudio(`${src.idx}:a`, src.startSec)}]${volume},${AUDIO_FORMAT}[${out}]`);
       audioOutLabels.push(`[${placeOnTimeline(parts, out, startSec, next)}]`);
     }
   }
@@ -689,7 +700,7 @@ const TRANSFORM_EPSILON = 1e-4;
 
 function transformTrack(
   clip: MediaClip | TextClip,
-  field: "xPct" | "yPct" | "scale" | "rotation" | "tilt",
+  field: "xPct" | "yPct" | "scale" | "rotation" | "tilt" | "opacity",
   fallback: number,
 ): TransformTrack {
   const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : fallback);
@@ -701,7 +712,7 @@ function transformTrack(
   });
 
   const kfs = clip.keyframes;
-  if (!kfs || kfs.length === 0) return constantTrack(num(clip[field]));
+  if (!kfs || kfs.length === 0) return constantTrack(num((clip as MediaClip)[field]));
 
   const pts = kfs.map((k) => ({ t: k.tSec, v: num(k[field]) })).sort((a, b) => a.t - b.t);
   const values = pts.map((p) => p.v);
@@ -754,6 +765,125 @@ function volumeTrackFor(clip: MediaClip): string | null {
     out = `if(lt(t,${bT.toFixed(3)}),${seg},${out})`;
   }
   return out;
+}
+
+/**
+ * Keyframed opacity (#76): one command per stretch between keyframes, each
+ * worked out again on every frame (`TI` runs 0..1 through the stretch).
+ */
+function animatedOpacityFilter(clip: MediaClip, name: string, fps: number): string {
+  const pts = (clip.keyframes ?? [])
+    .map((k) => ({ t: k.tSec, v: Math.max(0, Math.min(1, k.opacity ?? clip.opacity)) }))
+    .sort((a, b) => a.t - b.t);
+  const target = `colorchannelmixer@${name} aa`;
+  // Keyframes trimmed off the front sit before 0; start from the value at 0.
+  const first = resolveOpacity(clip, clip.startSec);
+  const live: typeof pts = [{ t: 0, v: first }, ...pts.filter((p) => p.t > 1e-3)];
+  if (pts[0].t > 1e-3) live[0].v = pts[0].v;
+  const commands: string[] = [];
+  for (let i = 0; i < live.length - 1; i++) {
+    const a = live[i];
+    const b = live[i + 1];
+    if (b.t - a.t < 1e-3) continue;
+    commands.push(`${a.t.toFixed(4)}-${b.t.toFixed(4)} [expr] ${target} ${a.v.toFixed(4)}+(${(b.v - a.v).toFixed(4)})*TI`);
+  }
+  const last = live[live.length - 1];
+  commands.push(`${last.t.toFixed(4)} ${target} ${last.v.toFixed(4)}`);
+  return `,fps=${fps},sendcmd=c='${commands.join(";")}',colorchannelmixer@${name}=aa=${first.toFixed(4)}`;
+}
+
+/**
+ * The setpts that moves a clip's frames to where its speed puts them. With
+ * speed keyframes the frame time is the inverse of `sourceOffsetAt`: inside a
+ * ramp, time = 2s / (v + sqrt(v² + 2as)) for a source offset s into it.
+ */
+function retimeVideo(clip: MediaClip): string {
+  const knots = speedKnots(clip);
+  if (knots.length === 1) return `setpts=(PTS-STARTPTS)/${knots[0].v.toFixed(6)}`;
+  const s = "(PTS-STARTPTS)*TB";
+  const f = (n: number) => n.toFixed(6);
+  const last = knots[knots.length - 1];
+  let expr = `${f(last.t)}+(${s}-(${f(last.s)}))/${f(last.v)}`;
+  for (let i = knots.length - 2; i >= 0; i--) {
+    const a = knots[i];
+    const b = knots[i + 1];
+    const accel = (b.v - a.v) / Math.max(1e-6, b.t - a.t);
+    const ds = `(${s}-(${f(a.s)}))`;
+    expr = `if(lt(${s},${f(b.s)}),${f(a.t)}+2*${ds}/(${f(a.v)}+sqrt(max(0,${f(a.v * a.v)}+(${f(2 * accel)})*${ds}))),${expr})`;
+  }
+  expr = `if(lt(${s},${f(knots[0].s)}),${f(knots[0].t)}+(${s}-(${f(knots[0].s)}))/${f(knots[0].v)},${expr})`;
+  return `setpts='(${expr})/TB'`;
+}
+
+/** Longest stretch of a speed ramp played at one speed, and how many per ramp. */
+const RAMP_SLICE_SEC = 0.25;
+const RAMP_MAX_SLICES = 40;
+/** Overlap that hides the joins between those stretches. */
+const RAMP_JOIN_SEC = 0.02;
+
+/**
+ * Audio of a clip with speed keyframes (#76). ffmpeg can't glide `atempo`
+ * accurately (changing it while it runs drifted over a second in seven), so a
+ * ramp is played as short stretches of constant speed, each cut to its exact
+ * length and joined with a tiny crossfade.
+ */
+function rampAudio(parts: string[], cut: string, clip: MediaClip, out: string, next: (p: string) => string): void {
+  const D = clip.durationSec;
+  const knots = speedKnots(clip);
+  const marks = [0, ...knots.map((k) => k.t).filter((t) => t > 0 && t < D), D];
+  const cuts = [0];
+  for (let i = 0; i < marks.length - 1; i++) {
+    const a = marks[i];
+    const b = marks[i + 1];
+    const steady =
+      Math.abs(resolveSpeed(clip, clip.startSec + a) - resolveSpeed(clip, clip.startSec + b)) < 1e-4;
+    const n = steady ? 1 : Math.min(RAMP_MAX_SLICES, Math.ceil((b - a) / RAMP_SLICE_SEC));
+    for (let j = 1; j <= n; j++) {
+      const t = a + ((b - a) * j) / n;
+      // Too short to crossfade: let the neighbour cover it.
+      if (t - cuts[cuts.length - 1] >= RAMP_JOIN_SEC * 2) cuts.push(t);
+    }
+  }
+  if (cuts.length > 1) cuts[cuts.length - 1] = D;
+  else cuts.push(D);
+
+  const count = cuts.length - 1;
+  const src = Array.from({ length: count }, () => next("ars"));
+  parts.push(
+    `${cut},aresample=${AUDIO_RATE}${count > 1 ? `,asplit=${count}` : ""}${src.map((l) => `[${l}]`).join("")}`,
+  );
+  const played = src.map((label, i) => {
+    const from = sourceOffsetAt(clip, cuts[i]);
+    const to = sourceOffsetAt(clip, cuts[i + 1]);
+    const speed = (to - from) / (cuts[i + 1] - cuts[i]);
+    const len = cuts[i + 1] - cuts[i] + (i < count - 1 ? RAMP_JOIN_SEC : 0);
+    const filter = speedFilterFor(clip, speed);
+    const done = next("arp");
+    parts.push(
+      `[${label}]atrim=start=${from.toFixed(5)}:end=${(from + len * speed).toFixed(5)},asetpts=PTS-STARTPTS` +
+        `${filter ? `,${filter}` : ""},apad=whole_dur=${len.toFixed(5)},atrim=end=${len.toFixed(5)}[${done}]`,
+    );
+    return done;
+  });
+  let joined = played[0];
+  for (let i = 1; i < count; i++) {
+    const label = next("arj");
+    parts.push(`[${joined}][${played[i]}]acrossfade=d=${RAMP_JOIN_SEC}:c1=tri:c2=tri[${label}]`);
+    joined = label;
+  }
+  parts.push(`[${joined}]anull[${out}]`);
+}
+
+/**
+ * Plays audio at `speed`. Pitch kept → atempo (sample-rate agnostic); pitch
+ * follows → asetrate (tape effect; assumes 48 kHz, the norm for screen/Twitch
+ * captures).
+ */
+function speedFilterFor(clip: MediaClip, speed: number): string {
+  if (Math.abs(speed - 1) < 1e-6) return "";
+  return clip.pitchPreserved ?? true
+    ? atempoChain(speed)
+    : `asetrate=${Math.round(AUDIO_RATE * speed)},aresample=${AUDIO_RATE}`;
 }
 
 /** Clip-relative time, for filters whose `t` is composite/timeline time. */
@@ -1019,25 +1149,29 @@ function fitDims(srcW: number, srcH: number, dstW: number, dstH: number): string
   return `${even(Math.min(dstW, srcW * k + 0.5))}:${even(Math.min(dstH, srcH * k + 0.5))}`;
 }
 
-function collectVideoClipsByZOrder(
+/**
+ * Everything drawn on the stage, bottom layer first; within a track, earlier
+ * clips first. Matches the preview's order (`layerOrder`).
+ */
+function collectLayers(
   tracks: Track[],
   clips: Record<string, Clip>,
   media: MediaItem[],
-): OrderedVideoClip[] {
-  // Lower zIndex = drawn first (bottom). Then within a track, earlier-start first.
-  // Video and image tracks share one compositing stack (#50).
-  const videoTracks = tracks.filter((t) => t.kind === "video" || t.kind === "image").sort((a, b) => a.zIndex - b.zIndex);
-  const out: OrderedVideoClip[] = [];
-  for (const tr of videoTracks) {
+): (OrderedVideoClip | { text: TextClip })[] {
+  const out: (OrderedVideoClip | { text: TextClip })[] = [];
+  for (const tr of layerOrder(tracks)) {
     const ordered = tr.clipIds
       .map((id) => clips[id])
-      .filter((c): c is Clip => Boolean(c) && c.kind !== "text" && c.kind !== "audio")
+      .filter((c): c is Clip => Boolean(c))
       .sort((a, b) => a.startSec - b.startSec);
     for (const c of ordered) {
-      const mc = c as MediaClip;
-      const m = media.find((mm) => mm.id === mc.mediaId);
-      if (!m) continue;
-      out.push({ clip: mc, media: m });
+      if (c.kind === "text") {
+        out.push({ text: c });
+        continue;
+      }
+      if (c.kind === "audio") continue;
+      const m = media.find((mm) => mm.id === c.mediaId);
+      if (m) out.push({ clip: c, media: m });
     }
   }
   return out;

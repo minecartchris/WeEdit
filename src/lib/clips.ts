@@ -1,4 +1,4 @@
-import type { AudioTrackInfo, Clip, MediaClip, MediaItem, TextClip, Track, Transform } from "@/types";
+import type { AudioTrackInfo, Clip, MediaClip, MediaItem, SpeedKeyframe, TextClip, Track, Transform } from "@/types";
 
 export const MIN_CLIP_DURATION = 0.1;
 export const DEFAULT_IMAGE_DURATION = 5;
@@ -120,6 +120,135 @@ function pickTransform(t: ResolvedTransform): ResolvedTransform {
   return { xPct: t.xPct, yPct: t.yPct, scale: t.scale, rotation: t.rotation, tilt: t.tilt };
 }
 
+/** Linear interpolation over sorted points, held flat outside their range. */
+function valueAt(points: { t: number; v: number }[], t: number): number {
+  if (t <= points[0].t) return points[0].v;
+  for (let i = 0; i < points.length - 1; i++) {
+    const a = points[i];
+    const b = points[i + 1];
+    if (t <= b.t) return lerp(a.v, b.v, (t - a.t) / (b.t - a.t || 1));
+  }
+  return points[points.length - 1].v;
+}
+
+/** The opacity of a clip at a timeline time, following its keyframes (#76). */
+export function resolveOpacity(clip: MediaClip, playheadSec: number): number {
+  const kfs = clip.keyframes;
+  if (!kfs || kfs.length === 0) return clip.opacity;
+  return valueAt(
+    kfs.map((k) => ({ t: k.tSec, v: k.opacity ?? clip.opacity })),
+    playheadSec - clip.startSec,
+  );
+}
+
+// ── Playback speed over time (#76) ──────────────────────────────────────────
+//
+// Speed ramps linearly between keyframes, so the source position is its
+// integral: quadratic inside a ramp, linear outside. Everything that turns clip
+// time into source time (preview, trims, splits, waveform, export) goes through
+// these, so they can't disagree.
+
+/** A speed keyframe with the source position it falls on (0 = the in-point). */
+export interface SpeedKnot {
+  t: number;
+  v: number;
+  s: number;
+}
+
+export function speedKnots(clip: Clip): SpeedKnot[] {
+  if (clip.kind === "text") return [{ t: 0, v: 1, s: 0 }];
+  const keys = clip.speedKeyframes;
+  if (!keys || keys.length === 0) return [{ t: 0, v: clip.speed ?? 1, s: 0 }];
+  const knots: SpeedKnot[] = [];
+  for (const k of keys) {
+    const prev = knots[knots.length - 1];
+    const s = prev ? prev.s + ((prev.v + k.speed) / 2) * (k.tSec - prev.t) : 0;
+    knots.push({ t: k.tSec, v: k.speed, s });
+  }
+  const atStart = knotOffset(knots, 0);
+  return knots.map((k) => ({ ...k, s: k.s - atStart }));
+}
+
+function knotOffset(knots: SpeedKnot[], t: number): number {
+  if (t <= knots[0].t) return knots[0].s + (t - knots[0].t) * knots[0].v;
+  for (let i = 0; i < knots.length - 1; i++) {
+    const a = knots[i];
+    const b = knots[i + 1];
+    if (t > b.t) continue;
+    const dt = t - a.t;
+    return a.s + a.v * dt + (((b.v - a.v) / (b.t - a.t || 1)) * dt * dt) / 2;
+  }
+  const last = knots[knots.length - 1];
+  return last.s + (t - last.t) * last.v;
+}
+
+function knotTime(knots: SpeedKnot[], s: number): number {
+  if (s <= knots[0].s) return knots[0].t + (s - knots[0].s) / knots[0].v;
+  for (let i = 0; i < knots.length - 1; i++) {
+    const a = knots[i];
+    const b = knots[i + 1];
+    if (s > b.s) continue;
+    const accel = (b.v - a.v) / (b.t - a.t || 1);
+    const ds = s - a.s;
+    return a.t + (2 * ds) / (a.v + Math.sqrt(Math.max(0, a.v * a.v + 2 * accel * ds)));
+  }
+  const last = knots[knots.length - 1];
+  return last.t + (s - last.s) / last.v;
+}
+
+/** Seconds of source played by `t` seconds into the clip. */
+export function sourceOffsetAt(clip: Clip, t: number): number {
+  return knotOffset(speedKnots(clip), t);
+}
+
+/** How far into the clip the source has advanced by `offset` seconds. */
+export function clipTimeAt(clip: Clip, offset: number): number {
+  return knotTime(speedKnots(clip), offset);
+}
+
+/** Seconds of source the whole clip covers. */
+export function sourceSpan(clip: Clip): number {
+  return sourceOffsetAt(clip, clip.durationSec);
+}
+
+/** The playback speed at a timeline time. */
+export function resolveSpeed(clip: MediaClip, playheadSec: number): number {
+  return valueAt(speedKnots(clip), playheadSec - clip.startSec);
+}
+
+/**
+ * The clip with its speed keyframes replaced by `keys`, each pinned to a moment
+ * of the footage (`s`). It keeps covering the same footage, so its length
+ * changes, and its other keyframes stay on the frames they were set on. No
+ * `keys` = back to one constant speed.
+ */
+export function withSpeedKeys(clip: MediaClip, keys: { s: number; v: number }[], constantSpeed = 1): MediaClip {
+  const old = speedKnots(clip);
+  const span = knotOffset(old, clip.durationSec);
+  let knots: SpeedKnot[] = [{ t: 0, v: constantSpeed, s: 0 }];
+  if (keys.length > 0) {
+    knots = [];
+    for (const k of keys) {
+      const prev = knots[knots.length - 1];
+      knots.push({ ...k, t: prev ? prev.t + (2 * (k.s - prev.s)) / (prev.v + k.v) : 0 });
+    }
+    const start = knotTime(knots, 0);
+    knots = knots.map((k) => ({ ...k, t: k.t - start }));
+  }
+  const move = <K extends { tSec: number }>(list: K[] | undefined) =>
+    list?.map((k) => ({ ...k, tSec: knotTime(knots, knotOffset(old, k.tSec)) }));
+  const speedKeyframes: SpeedKeyframe[] | undefined =
+    keys.length > 0 ? knots.map((k) => ({ tSec: k.t, speed: k.v })) : undefined;
+  return {
+    ...clip,
+    speed: keys.length > 0 ? clip.speed : constantSpeed,
+    speedKeyframes,
+    durationSec: Math.max(MIN_CLIP_DURATION, knotTime(knots, span)),
+    keyframes: move(clip.keyframes),
+    volumeKeyframes: move(clip.volumeKeyframes),
+  };
+}
+
 /** Clamp a single crop-edge percentage into the safe 0..99 range. */
 export function clampCropPct(v: number): number {
   if (!Number.isFinite(v)) return 0;
@@ -153,6 +282,21 @@ export function pxToPct(px: number, dimensionPx: number): number {
 /** Tracks that draw on the stage and share one compositing (zIndex) stack. */
 export function isVisualTrack(track: Pick<Track, "kind">): boolean {
   return track.kind === "video" || track.kind === "image";
+}
+
+/**
+ * The tracks that draw on the stage, bottom layer first. Text takes the layer
+ * its place in the track list says (#72); video and image tracks keep their
+ * zIndex order among themselves, which matches the list except in projects
+ * from before new tracks were added at the top.
+ */
+export function layerOrder(tracks: Track[]): Track[] {
+  const visual = tracks.filter(isVisualTrack).sort((a, b) => a.zIndex - b.zIndex);
+  let next = 0;
+  return tracks
+    .filter((t) => t.kind === "text" || isVisualTrack(t))
+    .reverse()
+    .map((t) => (t.kind === "text" ? t : visual[next++]));
 }
 
 /** Which clip kinds a track kind accepts. Image tracks hold only stills (#50);
@@ -232,6 +376,25 @@ export function snapToAnchors(
     if (dPx <= SNAP_PX && dPx < bestPx) {
       best = a;
       bestPx = dPx;
+    }
+  }
+  return best;
+}
+
+/**
+ * How far to nudge a dragged group so that whichever of its `edges` is nearest
+ * an anchor lands on it; 0 when none is within SNAP_PX.
+ */
+export function snapDelta(edges: number[], anchorsSec: number[], pxPerSec: number): number {
+  let best = 0;
+  let bestPx = Infinity;
+  for (const e of edges) {
+    for (const a of anchorsSec) {
+      const dPx = Math.abs((a - e) * pxPerSec);
+      if (dPx <= SNAP_PX && dPx < bestPx) {
+        best = a - e;
+        bestPx = dPx;
+      }
     }
   }
   return best;
@@ -423,7 +586,7 @@ export function shiftKeyframes<K extends { tSec: number }>(keys: K[] | undefined
 }
 
 /**
- * Split one clip's transform + volume keyframes at `offset` seconds into it
+ * Split one clip's transform, volume and speed keyframes at `offset` seconds into it
  * (#63). The left part keeps only the keys before the cut and the right part
  * only the keys after it, moved so they stay on the same frames. Each side gets
  * a key at the cut holding the value there, so a cut through the middle of an
@@ -439,7 +602,10 @@ export function splitKeyframes(
   const right: Record<string, unknown> = {};
   const kfs = (clip as MediaClip).keyframes;
   if (kfs && kfs.length > 0) {
-    const v = resolveTransform(clip as MediaClip, at);
+    const v = {
+      ...resolveTransform(clip as MediaClip, at),
+      ...(clip.kind === "text" ? {} : { opacity: resolveOpacity(clip, at) }),
+    };
     left.keyframes = [...kfs.filter((k) => k.tSec < offset - EPS), { tSec: offset, ...v }];
     right.keyframes = [{ tSec: 0, ...v }, ...kfs.filter((k) => k.tSec > offset + EPS).map((k) => ({ ...k, tSec: k.tSec - offset }))];
   }
@@ -448,6 +614,12 @@ export function splitKeyframes(
     const volume = resolveVolume(clip as MediaClip, at);
     left.volumeKeyframes = [...vks.filter((k) => k.tSec < offset - EPS), { tSec: offset, volume }];
     right.volumeKeyframes = [{ tSec: 0, volume }, ...vks.filter((k) => k.tSec > offset + EPS).map((k) => ({ ...k, tSec: k.tSec - offset }))];
+  }
+  const sks = clip.kind === "text" ? undefined : clip.speedKeyframes;
+  if (sks && sks.length > 0) {
+    const speed = resolveSpeed(clip as MediaClip, at);
+    left.speedKeyframes = [...sks.filter((k) => k.tSec < offset - EPS), { tSec: offset, speed }];
+    right.speedKeyframes = [{ tSec: 0, speed }, ...sks.filter((k) => k.tSec > offset + EPS).map((k) => ({ ...k, tSec: k.tSec - offset }))];
   }
   return { left: left as Partial<Clip>, right: right as Partial<Clip> };
 }

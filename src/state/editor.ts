@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { MAX_VOLUME } from "@/lib/audioGain";
+import { followClips, linkOldMarkers, withRecordedMarkers } from "@/lib/markers";
 import {
   KEYFRAME_EPSILON,
   MAX_CLIP_SPEED,
@@ -11,10 +12,15 @@ import {
   groupMoveWindow,
   isMediaCompatibleWithTrack,
   isVisualTrack,
+  resolveOpacity,
+  resolveSpeed,
   resolveTransform,
   resolveVolume,
+  sourceOffsetAt,
+  speedKnots,
   splitKeyframes,
   uniqueTrackName,
+  withSpeedKeys,
 } from "@/lib/clips";
 import type {
   AspectRatio,
@@ -50,26 +56,6 @@ function snapshot(s: EditorState): Snapshot {
     project: s.project,
     selectedClipIds: s.selectedClipIds,
   };
-}
-
-/**
- * The project with the markers saved in `clip`'s file (OBS) added where they
- * fall on the timeline (#69). Only when the file's first clip is placed, so
- * using the same recording again doesn't scatter copies of them around.
- */
-function withRecordedMarkers(s: EditorState, clip: Clip): ProjectMeta {
-  if (clip.kind === "text") return s.project;
-  const chapters = s.media.find((m) => m.id === clip.mediaId)?.chapters;
-  if (!chapters?.length) return s.project;
-  if (Object.values(s.clips).some((c) => c.kind !== "text" && c.mediaId === clip.mediaId)) return s.project;
-  const existing = s.project.markers ?? [];
-  const added = chapters
-    .filter((c) => c.sec >= clip.sourceInSec && c.sec <= clip.sourceInSec + clip.durationSec)
-    .map((c) => ({ id: crypto.randomUUID(), sec: clip.startSec + c.sec - clip.sourceInSec, label: c.label }))
-    // Already there when the clip was deleted and put back in the same place.
-    .filter((c) => !existing.some((m) => m.label === c.label && Math.abs(m.sec - c.sec) < 0.01));
-  if (added.length === 0) return s.project;
-  return { ...s.project, markers: [...existing, ...added].sort((a, b) => a.sec - b.sec) };
 }
 
 function withHistory<T extends object>(
@@ -216,7 +202,7 @@ interface EditorState {
   // ── Transform / keyframes (visible clips)
   /** Apply a transform patch: edits the keyframe at the playhead if the clip is
    *  animated, otherwise the static transform. No history (callers snapshot). */
-  setTransformAtPlayhead: (clipId: string, patch: Partial<Transform>) => void;
+  setTransformAtPlayhead: (clipId: string, patch: Partial<Transform> & { opacity?: number }) => void;
   addKeyframeAtPlayhead: (clipId: string) => void;
   removeKeyframe: (clipId: string, index: number) => void;
   clearKeyframes: (clipId: string) => void;
@@ -226,6 +212,13 @@ interface EditorState {
   addVolumeKeyframeAtPlayhead: (clipId: string) => void;
   removeVolumeKeyframe: (clipId: string, index: number) => void;
   clearVolumeKeyframes: (clipId: string) => void;
+  // ── Speed keyframes (audio + video clips)
+  /** Set the speed: edits the keyframe at the playhead once the clip has any.
+   *  The playhead stays on the frame it was on. No history (callers snapshot). */
+  setSpeedAtPlayhead: (clipId: string, speed: number) => void;
+  addSpeedKeyframeAtPlayhead: (clipId: string) => void;
+  removeSpeedKeyframe: (clipId: string, index: number) => void;
+  clearSpeedKeyframes: (clipId: string) => void;
 
   // ── Drag session (library → timeline)
   beginDragSession: (mediaId: string, kind: MediaItem["kind"]) => void;
@@ -267,6 +260,7 @@ const defaultProject = (): ProjectMeta => ({
   fps: 30,
   width: 1920,
   height: 1080,
+  textLayers: true,
   createdAt: Date.now(),
   updatedAt: Date.now(),
 });
@@ -307,7 +301,44 @@ function nextZIndex(existing: Track[], kind: TrackKind): number {
   return peer.length ? Math.max(...peer) + 1 : base;
 }
 
-export const useEditor = create<EditorState>((set, get) => ({
+/** How long `clip` can get before it runs into the next clip on its track. */
+function roomFor(clips: Record<string, Clip>, clip: Clip): number {
+  let room = Infinity;
+  for (const other of Object.values(clips)) {
+    if (other.id === clip.id || other.trackId !== clip.trackId) continue;
+    if (other.startSec >= clip.startSec + 1e-6) room = Math.min(room, other.startSec - clip.startSec);
+  }
+  return room;
+}
+
+/**
+ * Projects saved before text tracks had a layer of their own drew all text on
+ * top (#72). Move their text tracks above the pictures so they still do.
+ */
+function withTextLayers(project: ProjectMeta, tracks: Track[]): { project: ProjectMeta; tracks: Track[] } {
+  if (project.textLayers) return { project, tracks };
+  const firstVisual = tracks.findIndex(isVisualTrack);
+  const buried = tracks.some((t, i) => t.kind === "text" && firstVisual >= 0 && i > firstVisual);
+  return {
+    project: { ...project, textLayers: true },
+    tracks: buried
+      ? [...tracks.filter((t) => t.kind === "text"), ...tracks.filter((t) => t.kind !== "text")]
+      : tracks,
+  };
+}
+
+export const useEditor = create<EditorState>((write, get) => {
+  // Every store action goes through here, so markers tied to a clip follow it
+  // no matter what moved it.
+  const set = (change: Partial<EditorState> | ((s: EditorState) => Partial<EditorState>)) =>
+    write((s) => {
+      const patch = typeof change === "function" ? change(s) : change;
+      if (!patch.clips || patch.clips === s.clips) return patch;
+      const project = patch.project ?? s.project;
+      const followed = followClips(project, s.clips, patch.clips);
+      return followed === project ? patch : { ...patch, project: followed };
+    });
+  return {
   project: defaultProject(),
   media: [],
   tracks: defaultTracks(),
@@ -573,7 +604,7 @@ export const useEditor = create<EditorState>((set, get) => ({
   addClip: (clip) =>
     set((s) =>
       withHistory(s, {
-        project: withRecordedMarkers(s, clip),
+        project: withRecordedMarkers(s.project, s.clips, s.media, clip),
         clips: { ...s.clips, [clip.id]: clip },
         tracks: s.tracks.map((t) =>
           t.id === clip.trackId ? { ...t, clipIds: [...t.clipIds, clip.id] } : t,
@@ -703,14 +734,13 @@ export const useEditor = create<EditorState>((set, get) => ({
       // The part of `c` that starts `off` seconds in, placed at `at`, `dur` long.
       // Only the keyframes from `off` on come along, re-timed to the new start.
       const tail = (c: Clip, id: string, off: number, at: number, dur: number): Clip => {
-        const speed = c.kind === "text" ? 1 : (c as MediaClip).speed ?? 1;
         return {
           ...c,
           ...splitKeyframes(c, off).right,
           id,
           startSec: at,
           durationSec: dur,
-          sourceInSec: c.sourceInSec + off * speed,
+          sourceInSec: c.sourceInSec + sourceOffsetAt(c, off),
           transition: undefined,
         } as Clip;
       };
@@ -783,8 +813,6 @@ export const useEditor = create<EditorState>((set, get) => ({
         const offset = t - clip.startSec;
         if (offset <= 0 || offset >= clip.durationSec) continue;
 
-        // Source consumed by the left part scales with speed.
-        const speed = clip.kind === "text" ? 1 : (clip as MediaClip).speed ?? 1;
         // Each half keeps only its own keyframes (#63), so an animation before
         // the cut doesn't replay on the right half.
         const keys = splitKeyframes(clip, offset);
@@ -796,7 +824,7 @@ export const useEditor = create<EditorState>((set, get) => ({
           id: rightId,
           startSec: t,
           durationSec: clip.durationSec - offset,
-          sourceInSec: clip.sourceInSec + offset * speed,
+          sourceInSec: clip.sourceInSec + sourceOffsetAt(clip, offset),
         };
         newClips[id] = left as Clip;
         newClips[rightId] = right as Clip;
@@ -1005,6 +1033,7 @@ export const useEditor = create<EditorState>((set, get) => ({
         // Keep the source timing and per-stream mutes so the detached audio
         // stays in sync and still exposes every audio track of the source.
         speed: clip.speed,
+        speedKeyframes: clip.speedKeyframes,
         pitchPreserved: clip.pitchPreserved,
         mutedTracks: clip.mutedTracks,
         xPct: 50,
@@ -1053,13 +1082,7 @@ export const useEditor = create<EditorState>((set, get) => ({
       let newDur = sourceSpan / sp;
       // Slowing down lengthens the clip — clamp so it can't cover the next clip
       // on the same track.
-      let maxDur = Infinity;
-      for (const other of Object.values(s.clips)) {
-        if (other.id === clipId || other.trackId !== mc.trackId) continue;
-        if (other.startSec >= mc.startSec + 1e-6) {
-          maxDur = Math.min(maxDur, other.startSec - mc.startSec);
-        }
-      }
+      const maxDur = roomFor(s.clips, mc);
       const clampedDur = Math.max(MIN_CLIP_DURATION, Math.min(maxDur, newDur));
       // If the neighbor/min-duration clamp kicked in, `clampedDur` no longer
       // matches `sp` under the sourceSpan = durationSec * speed invariant.
@@ -1102,6 +1125,7 @@ export const useEditor = create<EditorState>((set, get) => ({
         scale: patch.scale ?? cur.scale,
         rotation: patch.rotation ?? cur.rotation,
         tilt: patch.tilt ?? cur.tilt,
+        ...(vc.kind === "text" ? {} : { opacity: patch.opacity ?? resolveOpacity(vc, s.playheadSec) }),
       };
       const idx = kfs.findIndex((k) => Math.abs(k.tSec - t) <= KEYFRAME_EPSILON);
       const keyframes =
@@ -1124,6 +1148,7 @@ export const useEditor = create<EditorState>((set, get) => ({
         scale: cur.scale,
         rotation: cur.rotation,
         tilt: cur.tilt,
+        ...(vc.kind === "text" ? {} : { opacity: resolveOpacity(vc, s.playheadSec) }),
       };
       const existing = (vc.keyframes ?? []).filter((k) => Math.abs(k.tSec - t) > KEYFRAME_EPSILON);
       const keyframes = [...existing, kf].sort((a, b) => a.tSec - b.tSec);
@@ -1217,6 +1242,76 @@ export const useEditor = create<EditorState>((set, get) => ({
       });
     }),
 
+  // Speed keyframes. Changing one re-times the clip: it keeps showing the same
+  // footage, so it gets longer or shorter from that keyframe on.
+  setSpeedAtPlayhead: (clipId, speed) => {
+    const mc = get().clips[clipId];
+    if (!mc || mc.kind === "text") return;
+    if (!mc.speedKeyframes?.length) {
+      get().setClipSpeed(clipId, speed);
+      return;
+    }
+    set((s) => {
+      const t = Math.max(0, Math.min(mc.durationSec, s.playheadSec - mc.startSec));
+      const keys = speedKnots(mc).map(({ t, s, v }) => ({ t, s, v }));
+      let idx = keys.findIndex((k) => Math.abs(k.t - t) <= KEYFRAME_EPSILON);
+      if (idx < 0) {
+        idx = keys.filter((k) => k.t < t).length;
+        keys.splice(idx, 0, { t, s: sourceOffsetAt(mc, t), v: resolveSpeed(mc, mc.startSec + t) });
+      }
+      const from = keys[idx].v;
+      const at = (v: number) => withSpeedKeys(mc, keys.map((k, i) => (i === idx ? { s: k.s, v } : k)));
+      const room = roomFor(s.clips, mc);
+      let v = Math.max(MIN_CLIP_SPEED, Math.min(MAX_CLIP_SPEED, speed));
+      let next = at(v);
+      if (next.durationSec > room + 1e-6) {
+        // Slowing down would run into the next clip: go as slow as fits.
+        let slow = v;
+        let ok = from;
+        for (let i = 0; i < 30; i++) {
+          v = (slow + ok) / 2;
+          if (at(v).durationSec > room) slow = v;
+          else ok = v;
+        }
+        next = at(ok);
+      }
+      const onClip = s.playheadSec >= mc.startSec && s.playheadSec <= mc.startSec + mc.durationSec;
+      return {
+        clips: { ...s.clips, [clipId]: next },
+        ...(onClip ? { playheadSec: mc.startSec + next.speedKeyframes![idx].tSec } : {}),
+      };
+    });
+  },
+  addSpeedKeyframeAtPlayhead: (clipId) =>
+    set((s) => {
+      const mc = s.clips[clipId];
+      if (!mc || mc.kind === "text") return s;
+      const t = Math.max(0, Math.min(mc.durationSec, s.playheadSec - mc.startSec));
+      const existing = mc.speedKeyframes ?? [];
+      if (existing.some((k) => Math.abs(k.tSec - t) <= KEYFRAME_EPSILON)) return s;
+      const speedKeyframes = [...existing, { tSec: t, speed: resolveSpeed(mc, mc.startSec + t) }].sort(
+        (a, b) => a.tSec - b.tSec,
+      );
+      return withHistory(s, { clips: { ...s.clips, [clipId]: { ...mc, speedKeyframes } } });
+    }),
+  removeSpeedKeyframe: (clipId, index) =>
+    set((s) => {
+      const mc = s.clips[clipId];
+      if (!mc || mc.kind === "text" || !mc.speedKeyframes) return s;
+      const knots = speedKnots(mc);
+      const next = withSpeedKeys(mc, knots.filter((_, i) => i !== index), knots[0].v);
+      next.durationSec = Math.min(next.durationSec, roomFor(s.clips, mc));
+      return withHistory(s, { clips: { ...s.clips, [clipId]: next } });
+    }),
+  clearSpeedKeyframes: (clipId) =>
+    set((s) => {
+      const mc = s.clips[clipId];
+      if (!mc || mc.kind === "text" || !mc.speedKeyframes) return s;
+      const next = withSpeedKeys(mc, [], speedKnots(mc)[0].v);
+      next.durationSec = Math.min(next.durationSec, roomFor(s.clips, mc));
+      return withHistory(s, { clips: { ...s.clips, [clipId]: next } });
+    }),
+
   // Drag session
   beginDragSession: (mediaId, kind) => set({ dragSession: { mediaId, kind } }),
   endDragSession: () => set({ dragSession: null, hoverTrackId: null }),
@@ -1227,9 +1322,8 @@ export const useEditor = create<EditorState>((set, get) => ({
   setLastSavedAt: (t) => set({ lastSavedAt: t }),
   applyLoadedProject: (data, path, savedAt) =>
     set((s) => ({
-      project: data.project,
+      ...withTextLayers(linkOldMarkers(data.project, data.clips, data.media), data.tracks),
       media: data.media,
-      tracks: data.tracks,
       clips: data.clips,
       projectPath: path,
       lastSavedAt: savedAt,
@@ -1286,7 +1380,8 @@ export const useEditor = create<EditorState>((set, get) => ({
       future: s.future.slice(1),
     });
   },
-}));
+  };
+});
 
 // ── Helpers used by UI ──────────────────────────────────────────────────────
 //

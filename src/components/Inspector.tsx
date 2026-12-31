@@ -15,6 +15,8 @@ import {
   pctToPx,
   previousClipOnTrack,
   pxToPct,
+  resolveOpacity,
+  resolveSpeed,
   resolveTransform,
   resolveVolume,
 } from "@/lib/clips";
@@ -106,6 +108,7 @@ function ClipInspector({ clip }: { clip: Clip }) {
       {clip.kind !== "audio" && <TransformProps clip={clip} />}
       {clip.kind !== "audio" && <KeyframeProps clip={clip} />}
       {clip.kind !== "image" && clip.kind !== "text" && <VolumeKeyframeProps clip={clip} />}
+      {clip.kind !== "image" && clip.kind !== "text" && <SpeedKeyframeProps clip={clip} />}
       {(clip.kind === "video" || clip.kind === "image") && <TransitionProps clip={clip} />}
     </div>
   );
@@ -344,7 +347,9 @@ function KeyframeProps({ clip }: { clip: MediaClip | TextClip }) {
   return (
     <section className="flex flex-col gap-2 border-t border-we-border pt-4">
       <div className="flex items-center justify-between">
-        <SectionTitle>Keyframes (X / Y / Zoom / Rot / Tilt)</SectionTitle>
+        <SectionTitle>
+          Keyframes (X / Y / Zoom / Rot / Tilt{clip.kind === "text" ? "" : " / Opacity"})
+        </SectionTitle>
         {kfs.length > 0 && (
           <button onClick={() => clearKeyframes(clip.id)} className="text-[11px] text-we-muted hover:text-we-ink">
             Clear
@@ -354,7 +359,7 @@ function KeyframeProps({ clip }: { clip: MediaClip | TextClip }) {
       <button
         onClick={() => addKeyframe(clip.id)}
         className="we-btn justify-center border border-we-border"
-        title="Capture the current position/zoom as a keyframe at the playhead"
+        title="Capture the current position, zoom and opacity as a keyframe at the playhead"
       >
         <Diamond className="w-4 h-4 text-we-teal" />
         Add keyframe at playhead
@@ -377,6 +382,7 @@ function KeyframeProps({ clip }: { clip: MediaClip | TextClip }) {
                   title="Jump the playhead here to edit this keyframe in Properties"
                 >
                   {k.tSec.toFixed(2)}s · {Math.round(k.xPct)},{Math.round(k.yPct)} · {Math.round(k.scale * 100)}% · {Math.round(k.rotation)}°/{Math.round(k.tilt)}°
+                  {clip.kind !== "text" && ` · ${Math.round((k.opacity ?? clip.opacity) * 100)}% op`}
                 </button>
                 <button onClick={() => removeKeyframe(clip.id, i)} className="text-we-muted hover:text-red-500 shrink-0" title="Remove keyframe">
                   <X className="w-3.5 h-3.5" />
@@ -387,7 +393,7 @@ function KeyframeProps({ clip }: { clip: MediaClip | TextClip }) {
         </ul>
       )}
       <p className="text-[10px] text-we-muted leading-4">
-        Add 2+ keyframes at different playhead times to animate. Click a keyframe to jump the playhead there; editing the transform then updates that keyframe.
+        Add 2+ keyframes at different playhead times to animate. Click a keyframe to jump the playhead there; editing the transform{clip.kind === "text" ? "" : " or opacity"} then updates that keyframe.
       </p>
     </section>
   );
@@ -398,27 +404,80 @@ function KeyframeProps({ clip }: { clip: MediaClip | TextClip }) {
 // bed can now fade up or duck under speech instead of being razored into pieces
 // with a different static volume on each one.
 function VolumeKeyframeProps({ clip }: { clip: MediaClip }) {
-  const addKeyframe = useEditor((s) => s.addVolumeKeyframeAtPlayhead);
-  const removeKeyframe = useEditor((s) => s.removeVolumeKeyframe);
-  const clearKeyframes = useEditor((s) => s.clearVolumeKeyframes);
+  const add = useEditor((s) => s.addVolumeKeyframeAtPlayhead);
+  const remove = useEditor((s) => s.removeVolumeKeyframe);
+  const clear = useEditor((s) => s.clearVolumeKeyframes);
+  return (
+    <ValueKeyframes
+      clip={clip}
+      name="volume"
+      keys={(clip.volumeKeyframes ?? []).map((k) => ({ tSec: k.tSec, value: k.volume }))}
+      onAdd={() => add(clip.id)}
+      onRemove={(i) => remove(clip.id, i)}
+      onClear={() => clear(clip.id)}
+      emptyHint="Add 2+ keyframes at different playhead times to fade the volume over the clip."
+      hint="Volume now follows these keyframes; the Volume field above edits the one at the playhead."
+    />
+  );
+}
+
+// Speed over time (#76): run normally, then ramp into slow motion or a
+// fast-forward and back.
+function SpeedKeyframeProps({ clip }: { clip: MediaClip }) {
+  const add = useEditor((s) => s.addSpeedKeyframeAtPlayhead);
+  const remove = useEditor((s) => s.removeSpeedKeyframe);
+  const clear = useEditor((s) => s.clearSpeedKeyframes);
+  return (
+    <ValueKeyframes
+      clip={clip}
+      name="speed"
+      keys={(clip.speedKeyframes ?? []).map((k) => ({ tSec: k.tSec, value: k.speed }))}
+      onAdd={() => add(clip.id)}
+      onRemove={(i) => remove(clip.id, i)}
+      onClear={() => clear(clip.id)}
+      emptyHint="Add 2+ keyframes at different playhead times, then change the Speed field above at each to speed up or slow down over the clip."
+      hint="Speed now follows these keyframes; the Speed field above edits the one at the playhead. The clip gets longer or shorter to keep the same footage."
+    />
+  );
+}
+
+/** Add / list / remove keyframes of a single percentage (volume, speed). */
+function ValueKeyframes({
+  clip,
+  name,
+  keys,
+  onAdd,
+  onRemove,
+  onClear,
+  emptyHint,
+  hint,
+}: {
+  clip: MediaClip;
+  name: string;
+  keys: { tSec: number; value: number }[];
+  onAdd: () => void;
+  onRemove: (index: number) => void;
+  onClear: () => void;
+  emptyHint: string;
+  hint: string;
+}) {
   const setPlayhead = useEditor((s) => s.setPlayhead);
   const playheadSec = useEditor((s) => s.playheadSec);
-  const kfs = clip.volumeKeyframes ?? [];
   const localT = playheadSec - clip.startSec;
   const overClip = localT >= -KEYFRAME_EPSILON && localT <= clip.durationSec + KEYFRAME_EPSILON;
 
   return (
     <section className="flex flex-col gap-2 border-t border-we-border pt-4">
       <div className="flex items-center justify-between">
-        <SectionTitle>Volume keyframes</SectionTitle>
-        {kfs.length > 0 && (
-          <button onClick={() => clearKeyframes(clip.id)} className="text-[11px] text-we-muted hover:text-we-ink">
+        <SectionTitle>{name[0].toUpperCase() + name.slice(1)} keyframes</SectionTitle>
+        {keys.length > 0 && (
+          <button onClick={onClear} className="text-[11px] text-we-muted hover:text-we-ink">
             Clear
           </button>
         )}
       </div>
       <button
-        onClick={() => addKeyframe(clip.id)}
+        onClick={onAdd}
         disabled={!overClip}
         className={[
           "we-btn justify-center border border-we-border",
@@ -426,16 +485,16 @@ function VolumeKeyframeProps({ clip }: { clip: MediaClip }) {
         ].join(" ")}
         title={
           overClip
-            ? "Capture the current volume as a keyframe at the playhead"
+            ? `Capture the current ${name} as a keyframe at the playhead`
             : "Move the playhead over this clip to add a keyframe"
         }
       >
         <Diamond className="w-4 h-4 text-we-teal" />
-        Add volume keyframe
+        Add {name} keyframe
       </button>
-      {kfs.length > 0 && (
+      {keys.length > 0 && (
         <ul className="flex flex-col gap-1">
-          {kfs.map((k, i) => {
+          {keys.map((k, i) => {
             const active = Math.abs(k.tSec - localT) <= KEYFRAME_EPSILON;
             return (
               <li
@@ -448,12 +507,12 @@ function VolumeKeyframeProps({ clip }: { clip: MediaClip }) {
                 <button
                   onClick={() => setPlayhead(clip.startSec + k.tSec)}
                   className="flex-1 min-w-0 text-left tabular-nums truncate"
-                  title="Jump the playhead here to edit this keyframe's volume above"
+                  title={`Jump the playhead here to edit this keyframe's ${name} above`}
                 >
-                  {k.tSec.toFixed(2)}s · {Math.round(k.volume * 100)}%
+                  {k.tSec.toFixed(2)}s · {Math.round(k.value * 100)}%
                 </button>
                 <button
-                  onClick={() => removeKeyframe(clip.id, i)}
+                  onClick={() => onRemove(i)}
                   className="text-we-muted hover:text-red-500 shrink-0"
                   title="Remove keyframe"
                 >
@@ -464,11 +523,7 @@ function VolumeKeyframeProps({ clip }: { clip: MediaClip }) {
           })}
         </ul>
       )}
-      <p className="text-[10px] text-we-muted leading-4">
-        {kfs.length > 0
-          ? "Volume now follows these keyframes; the Volume field above edits the one at the playhead."
-          : "Add 2+ keyframes at different playhead times to fade the volume over the clip."}
-      </p>
+      <p className="text-[10px] text-we-muted leading-4">{keys.length > 0 ? hint : emptyHint}</p>
     </section>
   );
 }
@@ -477,7 +532,8 @@ function MediaProps({ clip }: { clip: MediaClip }) {
   const updateClip = useEditor((s) => s.updateClip);
   const pushHistory = useEditor((s) => s.pushHistory);
   const detachAudio = useEditor((s) => s.detachAudio);
-  const setClipSpeed = useEditor((s) => s.setClipSpeed);
+  const setSpeedAtPlayhead = useEditor((s) => s.setSpeedAtPlayhead);
+  const setTransformAtPlayhead = useEditor((s) => s.setTransformAtPlayhead);
   const media = useEditor((s) => s.media.find((m) => m.id === clip.mediaId) ?? null);
   const pitchPreserved = clip.pitchPreserved ?? true;
 
@@ -498,13 +554,13 @@ function MediaProps({ clip }: { clip: MediaClip }) {
       {clip.kind !== "audio" && (
         <NumberField
           label="Opacity"
-          value={Math.round(clip.opacity * 100)}
+          value={Math.round(resolveOpacity(clip, playheadSec) * 100)}
           min={0}
           max={100}
           suffix="%"
           resetTo={100}
           onCommitStart={pushHistory}
-          onChange={(v) => updateClip(clip.id, { opacity: v / 100 })}
+          onChange={(v) => setTransformAtPlayhead(clip.id, { opacity: v / 100 })}
         />
       )}
       {clip.kind !== "image" && (
@@ -533,14 +589,14 @@ function MediaProps({ clip }: { clip: MediaClip }) {
         <>
           <NumberField
             label="Speed"
-            value={Math.round((clip.speed ?? 1) * 100)}
+            value={Math.round(resolveSpeed(clip, playheadSec) * 100)}
             min={MIN_CLIP_SPEED * 100}
             max={MAX_CLIP_SPEED * 100}
             step={5}
             suffix="%"
             resetTo={100}
             onCommitStart={pushHistory}
-            onChange={(v) => setClipSpeed(clip.id, v / 100)}
+            onChange={(v) => setSpeedAtPlayhead(clip.id, v / 100)}
           />
           <label className="flex items-center gap-2 text-xs text-we-ink -mt-1">
             <input

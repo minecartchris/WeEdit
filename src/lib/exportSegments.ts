@@ -7,8 +7,8 @@
 // at a time, so NVENC sits mostly idle. Chunks each open only the clips inside
 // their own window, and running a few side by side keeps the GPU busy.
 
-import { splitKeyframes } from "@/lib/clips";
-import type { Clip, MediaClip } from "@/types";
+import { sourceOffsetAt, splitKeyframes } from "@/lib/clips";
+import type { Clip } from "@/types";
 
 /** Target chunk length. Long enough that ffmpeg start-up is noise. */
 export const SEGMENT_SEC = 60;
@@ -57,8 +57,7 @@ export function windowClips(clips: Record<string, Clip>, from: number, to: numbe
       const { right } = splitKeyframes(c, off);
       c = { ...c, ...right, startSec: from, durationSec: c.durationSec - off } as Clip;
       if (c.kind !== "text") {
-        const mc = c as MediaClip;
-        c = { ...mc, sourceInSec: mc.sourceInSec + off * (mc.speed ?? 1) } as Clip;
+        c = { ...c, sourceInSec: c.sourceInSec + sourceOffsetAt(original, off) } as Clip;
       }
     }
     if (c.startSec + c.durationSec > to) {

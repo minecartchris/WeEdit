@@ -109,6 +109,18 @@ export interface Keyframe {
   rotation: number;
   /** 3D forward/back tilt in degrees (rotateX). */
   tilt: number;
+  /** 0..1, video/image clips (#76). Missing = the clip's static `opacity`. */
+  opacity?: number;
+}
+
+/**
+ * A single playback-speed keyframe (#76). `tSec` is relative to the clip start
+ * on the timeline; the speed ramps linearly between keyframes.
+ */
+export interface SpeedKeyframe {
+  tSec: number;
+  /** 1 = normal, 2 = twice as fast. */
+  speed: number;
 }
 
 /**
@@ -182,10 +194,13 @@ export interface MediaClip extends ClipBase, Transform {
   volumeKeyframes?: VolumeKeyframe[];
   /**
    * Playback speed multiplier for video/audio (1 = normal, 2 = twice as fast,
-   * 0.5 = half speed). Changing it rescales the clip's timeline duration. The
-   * source span this clip covers is `durationSec * speed`. Undefined = 1.
+   * 0.5 = half speed). Changing it rescales the clip's timeline duration.
+   * Undefined = 1. Use `sourceOffsetAt` / `sourceSpan` in lib/clips to turn
+   * clip time into source time: `speedKeyframes` can vary it.
    */
   speed?: number;
+  /** Optional speed keyframes, sorted by tSec. When present they REPLACE `speed`. */
+  speedKeyframes?: SpeedKeyframe[];
   /**
    * When speeding/slowing, keep the original pitch (true, default) or let the
    * pitch rise/fall with the speed like a tape (false).
@@ -322,9 +337,22 @@ export interface Marker {
   label: string;
   /** Hex colour; markers added from Twitch chat spikes use a distinct one. */
   color?: string;
+  /**
+   * Set on markers that came from a recording (#74): the clip they belong to
+   * and their moment in its file. They move along with that clip.
+   */
+  clipId?: string;
+  mediaId?: string;
+  sourceSec?: number;
 }
 
 export interface ProjectMeta {
+  /**
+   * Text tracks layer with the video and image tracks by their place in the
+   * track list (#72). Missing on projects from before that, when all text was
+   * drawn on top of everything.
+   */
+  textLayers?: boolean;
   /** Timeline markers, sorted by time. Doubles as YouTube chapters. */
   markers?: Marker[];
   name: string;

@@ -8,11 +8,14 @@ import {
   MIN_CLIP_DURATION,
   TEXT_CHAR_LIMIT,
   clampClipStart,
+  clipTimeAt,
   clipEdgeAnchors,
   clipNoOverlapWindow,
   groupMoveWindow,
   shiftKeyframes,
+  snapDelta,
   snapToAnchors,
+  sourceOffsetAt,
   trackAcceptsClipKind,
 } from "@/lib/clips";
 import { useCollab } from "@/state/collab";
@@ -110,6 +113,12 @@ export function ClipBlock({ clip, pxPerSec }: ClipBlockProps) {
       const liveClips = useEditor.getState().clips;
       const groupIds = selectionAtDown.filter((id) => liveClips[id]);
       const bases = new Map(groupIds.map((id) => [id, liveClips[id].startSec]));
+      const edges = [
+        initialStart,
+        initialStart + clip.durationSec,
+        Math.min(...bases.values()),
+        Math.max(...groupIds.map((id) => liveClips[id].startSec + liveClips[id].durationSec)),
+      ];
       const window_ = groupMoveWindow(groupIds, liveClips);
       const anchors = collectAnchors(new Set(groupIds));
       let moved = false;
@@ -119,13 +128,9 @@ export function ClipBlock({ clip, pxPerSec }: ClipBlockProps) {
         if (Math.abs(dPx) > 3) moved = true;
         let d = dPx / pxPerSec;
         if (!ev.shiftKey) {
-          // Snap on whichever edge of the dragged clip lands closest, so a
-          // group can be butted up against a neighbour from either side.
-          const candStart = initialStart + d;
-          const candEnd = candStart + clip.durationSec;
-          const dStart = snapToAnchors(candStart, anchors, pxPerSec) - candStart;
-          const dEnd = snapToAnchors(candEnd, anchors, pxPerSec) - candEnd;
-          d += Math.abs(dStart) <= Math.abs(dEnd) ? dStart : dEnd;
+          // Snap on whichever edge lands closest to something: the dragged
+          // clip's own, or the outer edges of the whole group (#73).
+          d += snapDelta(edges.map((e) => e + d), anchors, pxPerSec);
         }
         d = Math.max(window_.min, Math.min(window_.max, d));
         const patches: Record<string, { startSec: number }> = {};
@@ -211,14 +216,19 @@ export function ClipBlock({ clip, pxPerSec }: ClipBlockProps) {
     // shift with it to stay on the same frames of footage.
     const initialKeys = (clip as MediaClip).keyframes;
     const initialVolKeys = clip.kind === "text" ? undefined : (clip as MediaClip).volumeKeyframes;
+    const initialSpeedKeys = clip.kind === "text" ? undefined : (clip as MediaClip).speedKeyframes;
     const headKeys = (dragged: number) => ({
       ...(initialKeys ? { keyframes: shiftKeyframes(initialKeys, dragged) } : {}),
       ...(initialVolKeys ? { volumeKeyframes: shiftKeyframes(initialVolKeys, dragged) } : {}),
+      ...(initialSpeedKeys ? { speedKeyframes: shiftKeyframes(initialSpeedKeys, dragged) } : {}),
     });
     const sourceDur =
       sourceMedia?.durationSec != null ? sourceMedia.durationSec : Infinity;
     // Speed scales how a timeline-second of trim maps onto source-seconds.
-    const speed = clip.kind === "text" ? 1 : (clip as MediaClip).speed ?? 1;
+    // (`clip` is the clip as it was when the drag began.)
+    const sourceIn = (dragged: number) => Math.max(0, initial.sourceInSec + sourceOffsetAt(clip, dragged));
+    const earliest = clipTimeAt(clip, -initial.sourceInSec);
+    const latest = sourceDur === Infinity ? Infinity : clipTimeAt(clip, sourceDur - initial.sourceInSec);
     const anchors = collectAnchors();
     const overlapWin = clipNoOverlapWindow(
       clip.id,
@@ -240,14 +250,9 @@ export function ClipBlock({ clip, pxPerSec }: ClipBlockProps) {
       : [];
     const moveFollowers = (delta: number) => {
       if (followers.length === 0) return;
-      useEditor.setState((s) => {
-        const clips = { ...s.clips };
-        for (const f of followers) {
-          const c = clips[f.id];
-          if (c) clips[f.id] = { ...c, startSec: Math.max(0, f.startSec + delta) } as Clip;
-        }
-        return { clips };
-      });
+      updateClips(
+        Object.fromEntries(followers.map((f) => [f.id, { startSec: Math.max(0, f.startSec + delta) }])),
+      );
     };
 
     const onMove = (ev: PointerEvent) => {
@@ -255,12 +260,12 @@ export function ClipBlock({ clip, pxPerSec }: ClipBlockProps) {
       if (ripple && edge === "left") {
         // Trim the head off: the clip starts later in its source but keeps its
         // place; everything after slides left by the amount trimmed.
-        const minDragged = -initial.sourceInSec / speed;
+        const minDragged = earliest;
         const maxDragged = initial.durationSec - MIN_CLIP_DURATION;
         const dragged = Math.max(minDragged, Math.min(maxDragged, dSec));
         updateClip(clip.id, {
           startSec: initial.startSec,
-          sourceInSec: initial.sourceInSec + dragged * speed,
+          sourceInSec: sourceIn(dragged),
           durationSec: initial.durationSec - dragged,
           ...headKeys(dragged),
         });
@@ -268,7 +273,7 @@ export function ClipBlock({ clip, pxPerSec }: ClipBlockProps) {
         return;
       }
       if (ripple && edge === "right") {
-        const sourceMaxDur = Math.max(MIN_CLIP_DURATION, (sourceDur - initial.sourceInSec) / speed);
+        const sourceMaxDur = Math.max(MIN_CLIP_DURATION, latest);
         const nextDur = Math.max(MIN_CLIP_DURATION, Math.min(sourceMaxDur, initial.durationSec + dSec));
         updateClip(clip.id, { durationSec: nextDur });
         moveFollowers(nextDur - initial.durationSec);
@@ -277,10 +282,10 @@ export function ClipBlock({ clip, pxPerSec }: ClipBlockProps) {
       if (edge === "left") {
         // Left edge: clamp by source start (sourceInSec >= 0), MIN_DUR, t>=0,
         // AND no-overlap window's lower bound. Source moves by dragged*speed, so
-        // the source-floor limit is -sourceInSec/speed timeline seconds.
+        // the source-floor limit is where the source would reach 0.
         const lowerByOverlap = overlapWin.min - initial.startSec;
         const minDragged = Math.max(
-          -initial.sourceInSec / speed,
+          earliest,
           -initial.startSec,
           lowerByOverlap,
         );
@@ -296,14 +301,14 @@ export function ClipBlock({ clip, pxPerSec }: ClipBlockProps) {
         }
         updateClip(clip.id, {
           startSec: nextStart,
-          sourceInSec: initial.sourceInSec + dragged * speed,
+          sourceInSec: sourceIn(dragged),
           durationSec: initial.durationSec - dragged,
           ...headKeys(dragged),
         });
       } else {
         // Right edge: extend duration up to source remaining AND up to the
         // next neighbour's start. Remaining source maps to timeline via /speed.
-        const sourceMaxDur = Math.max(MIN_CLIP_DURATION, (sourceDur - initial.sourceInSec) / speed);
+        const sourceMaxDur = Math.max(MIN_CLIP_DURATION, latest);
         const overlapMaxDur = overlapWin.max === Infinity
           ? Infinity
           : Math.max(MIN_CLIP_DURATION, overlapWin.max - initial.startSec + initial.durationSec);
@@ -700,16 +705,15 @@ function Waveform({
     return <WaveformBars heights={placeholderHeights(barCount)} dim />;
   }
 
-  const speed = clip.speed ?? 1;
-  const startBucket = clip.sourceInSec * waveform.bucketsPerSec;
-  const bucketSpan = clip.durationSec * speed * waveform.bucketsPerSec;
+  const bucketAt = (bar: number) =>
+    (clip.sourceInSec + sourceOffsetAt(clip, (bar / barCount) * clip.durationSec)) * waveform.bucketsPerSec;
 
   const heights: number[] = [];
   for (let i = 0; i < barCount; i++) {
-    const from = Math.max(0, Math.floor(startBucket + (i / barCount) * bucketSpan));
+    const from = Math.max(0, Math.floor(bucketAt(i)));
     const to = Math.min(
       waveform.peaks.length,
-      Math.max(from + 1, Math.ceil(startBucket + ((i + 1) / barCount) * bucketSpan)),
+      Math.max(from + 1, Math.ceil(bucketAt(i + 1))),
     );
     let peak = 0;
     for (let b = from; b < to; b++) {

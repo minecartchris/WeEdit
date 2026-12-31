@@ -3,10 +3,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useEditor } from "@/state/editor";
 import type { Clip, Keyframe, MediaClip } from "@/types";
 
-type Property = "volume" | "xPct" | "yPct" | "scale" | "rotation" | "tilt";
+type Property = "volume" | "opacity" | "speed" | "xPct" | "yPct" | "scale" | "rotation" | "tilt";
 
 const PROPERTIES: { key: Property; label: string; unit: string; format: (v: number) => string }[] = [
   { key: "volume",   label: "Volume",   unit: "%", format: (v) => `${Math.round(v * 100)}%` },
+  { key: "opacity",  label: "Opacity",  unit: "%", format: (v) => `${Math.round(v * 100)}%` },
+  { key: "speed",    label: "Speed",    unit: "%", format: (v) => `${Math.round(v * 100)}%` },
   { key: "xPct",     label: "X",        unit: "%", format: (v) => `${Math.round(v)}%` },
   { key: "yPct",     label: "Y",        unit: "%", format: (v) => `${Math.round(v)}%` },
   { key: "scale",    label: "Zoom",     unit: "%", format: (v) => `${Math.round(v * 100)}%` },
@@ -56,7 +58,7 @@ function KeyframeGraph({ clip }: { clip: MediaClip }) {
 
   const availableProps = useMemo(() => {
     return PROPERTIES.filter((p) => {
-      if (p.key === "volume") return clip.kind !== "image";
+      if (p.key === "volume" || p.key === "speed") return clip.kind !== "image";
       return clip.kind !== "audio";
     });
   }, [clip.kind]);
@@ -74,7 +76,20 @@ function KeyframeGraph({ clip }: { clip: MediaClip }) {
       const pad = (hi - lo) * 0.15 || 0.2;
       return { points: pts, minVal: lo, maxVal: hi + pad };
     }
+    if (prop === "speed") {
+      const kfs = clip.speedKeyframes ?? [];
+      const pts = kfs.length
+        ? kfs.map((k) => ({ t: k.tSec, v: k.speed }))
+        : [{ t: 0, v: clip.speed ?? 1 }, { t: dur, v: clip.speed ?? 1 }];
+      return { points: pts, minVal: 0, maxVal: Math.max(...pts.map((p) => p.v), 1) * 1.2 };
+    }
     const kfs = clip.keyframes ?? [];
+    if (prop === "opacity") {
+      const pts = kfs.length
+        ? kfs.map((k) => ({ t: k.tSec, v: k.opacity ?? clip.opacity }))
+        : [{ t: 0, v: clip.opacity }, { t: dur, v: clip.opacity }];
+      return { points: pts, minVal: 0, maxVal: 1.2 };
+    }
     if (kfs.length === 0) {
       const staticVal = (clip as unknown as Record<string, number>)[prop];
       return { points: [{ t: 0, v: staticVal }, { t: dur, v: staticVal }], minVal: staticVal - 10, maxVal: staticVal + 10 };
@@ -132,7 +147,8 @@ function KeyframeGraph({ clip }: { clip: MediaClip }) {
     ? points.map((p, i) => `${i === 0 ? "M" : "L"} ${tToX(p.t, width)} ${vToY(p.v)}`).join(" ")
     : "";
 
-  const isKf = prop === "volume" ? hasVolumeKfs : hasTransformKfs;
+  const isKf =
+    prop === "volume" ? hasVolumeKfs : prop === "speed" ? (clip.speedKeyframes ?? []).length > 0 : hasTransformKfs;
 
   const ticks = useMemo(() => {
     const result: number[] = [];
@@ -201,7 +217,7 @@ function KeyframeGraph({ clip }: { clip: MediaClip }) {
             <path
               d={linePath}
               fill="none"
-              stroke="var(--we-teal, #1aa6b7)"
+              stroke="rgb(var(--we-teal))"
               strokeWidth={2}
               strokeLinejoin="round"
               strokeLinecap="round"
@@ -222,8 +238,8 @@ function KeyframeGraph({ clip }: { clip: MediaClip }) {
                   height={10}
                   rx={1}
                   transform={`rotate(45 ${x} ${y})`}
-                  fill={isAtPlayhead ? "var(--we-teal, #1aa6b7)" : "#fff"}
-                  stroke="var(--we-teal, #1aa6b7)"
+                  fill={isAtPlayhead ? "rgb(var(--we-teal))" : "#fff"}
+                  stroke="rgb(var(--we-teal))"
                   strokeWidth={1.5}
                   className="cursor-pointer"
                 />
@@ -231,7 +247,7 @@ function KeyframeGraph({ clip }: { clip: MediaClip }) {
                   x={x}
                   y={y - 10}
                   textAnchor="middle"
-                  fill="var(--we-teal, #1aa6b7)"
+                  fill="rgb(var(--we-teal))"
                   fontSize={8}
                   fontWeight={500}
                   opacity={0.8}
@@ -264,7 +280,7 @@ function KeyframeGraph({ clip }: { clip: MediaClip }) {
               y1={0}
               x2={tToX(localPlayhead, width)}
               y2={GRAPH_HEIGHT + HEADER_HEIGHT}
-              stroke="var(--we-teal, #1aa6b7)"
+              stroke="rgb(var(--we-teal))"
               strokeWidth={1.5}
               strokeDasharray="4 2"
               opacity={0.7}

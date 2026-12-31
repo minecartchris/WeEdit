@@ -1,3 +1,4 @@
+import { clipTimeAt, sourceSpan } from "@/lib/clips";
 import { invoke } from "@tauri-apps/api/core";
 import { appLocalDataDir } from "@tauri-apps/api/path";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
@@ -61,18 +62,17 @@ export const DEFAULT_SILENCE: SilenceOptions = { noiseDb: -35, minSilenceSec: 0.
 export async function detectSilence(ids: string[], opts: SilenceOptions): Promise<Array<[number, number]>> {
   const ranges: Array<[number, number]> = [];
   for (const { clip, media } of audioClips(ids)) {
-    const speed = clip.speed ?? 1;
     const found = await invoke<Array<[number, number]>>("ffmpeg_detect_silence", {
       sourcePath: media.src,
       startSec: clip.sourceInSec,
-      durationSec: clip.durationSec * speed,
+      durationSec: sourceSpan(clip),
       noiseDb: opts.noiseDb,
       minSilenceSec: opts.minSilenceSec,
       customPath: ffmpegPath(),
     });
     for (const [a, b] of found) {
-      const start = clip.startSec + a / speed + opts.paddingSec;
-      const end = Math.min(clip.startSec + clip.durationSec, clip.startSec + b / speed) - opts.paddingSec;
+      const start = clip.startSec + clipTimeAt(clip, a) + opts.paddingSec;
+      const end = Math.min(clip.startSec + clip.durationSec, clip.startSec + clipTimeAt(clip, b)) - opts.paddingSec;
       if (end - start >= 0.1) ranges.push([start, end]);
     }
   }
@@ -123,11 +123,10 @@ export async function generateCaptions(ids: string[], onProgress?: (done: number
   for (let i = 0; i < targets.length; i++) {
     onProgress?.(i, targets.length);
     const { clip, media } = targets[i];
-    const speed = clip.speed ?? 1;
     const json = await invoke<string>("whisper_transcribe", {
       sourcePath: media.src,
       startSec: clip.sourceInSec,
-      durationSec: clip.durationSec * speed,
+      durationSec: sourceSpan(clip),
       modelPath: model,
       language: usePrefs.getState().captionLanguage || "auto",
       whisperPath: usePrefs.getState().whisperPath,
@@ -137,8 +136,8 @@ export async function generateCaptions(ids: string[], onProgress?: (done: number
     for (const seg of parsed.transcription ?? []) {
       const text = (seg.text ?? "").trim();
       if (!text || !seg.offsets || /^\[.*\]$/.test(text)) continue; // skip "[BLANK_AUDIO]" etc.
-      const start = clip.startSec + seg.offsets.from / 1000 / speed;
-      const end = Math.min(clip.startSec + clip.durationSec, clip.startSec + seg.offsets.to / 1000 / speed);
+      const start = clip.startSec + clipTimeAt(clip, seg.offsets.from / 1000);
+      const end = Math.min(clip.startSec + clip.durationSec, clip.startSec + clipTimeAt(clip, seg.offsets.to / 1000));
       if (end - start > 0.05) lines.push({ start, end, text });
     }
   }

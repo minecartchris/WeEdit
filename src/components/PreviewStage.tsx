@@ -2,7 +2,7 @@ import { toPlayableUrl } from "@/lib/media";
 import { previewPath } from "@/lib/proxy";
 import { MAX_VOLUME, applyLoudness } from "@/lib/audioGain";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { MAX_SCALE, MIN_SCALE, cropClipPath, isVisualTrack, previousClipOnTrack, resolveTransform, resolveVolume, type ResolvedTransform } from "@/lib/clips";
+import { MAX_SCALE, MIN_SCALE, cropClipPath, layerOrder, previousClipOnTrack, resolveOpacity, resolveSpeed, resolveTransform, resolveVolume, sourceOffsetAt, type ResolvedTransform } from "@/lib/clips";
 import { useEditor } from "@/state/editor";
 import type { AspectRatio, Clip, MediaClip, MediaItem, TextClip } from "@/types";
 
@@ -48,40 +48,31 @@ export function PreviewStage({ aspect }: Props) {
   const media = useEditor((s) => s.media);
   usePrefetchImages(media);
 
-  // All visible (video/image) layers to draw at the playhead, back-to-front by
-  // zIndex. One active clip per video track — plus, during a transition, the
+  // All visible (video/image/text) layers to draw at the playhead, back to
+  // front in track order. One active clip per track — plus, during a transition, the
   // previous clip on that track as an "outgoing" layer blended underneath the
   // incoming one. Rendering every layer (not just the topmost) also lets a
   // clip's opacity reveal the layers beneath it instead of black.
-  const activeVisuals = useMemo(
-    () => collectActiveVisuals(tracks, clips, media, playheadSec),
+  const layers = useMemo(
+    () => collectActiveLayers(tracks, clips, media, playheadSec),
     [tracks, clips, media, playheadSec],
   );
-
-  const activeTexts: TextClip[] = useMemo(() => {
-    const out: TextClip[] = [];
-    for (const c of Object.values(clips)) {
-      if (c.kind !== "text") continue;
-      if (c.startSec <= playheadSec && playheadSec < c.startSec + c.durationSec) {
-        out.push(c);
-      }
-    }
-    return out;
-  }, [clips, playheadSec]);
 
   const activeAudios = useMemo(
     () => collectActiveAudios(tracks, clips, media, playheadSec),
     [tracks, clips, media, playheadSec],
   );
 
-  const isEmpty = activeVisuals.length === 0 && activeTexts.length === 0;
+  const isEmpty = layers.length === 0;
 
   return (
     <StageFrame aspect={aspect}>
       {isEmpty && <EmptyStage />}
 
-      {activeVisuals.map(({ key, clip, media: m, volume, extraOpacity, clipStyle }) =>
-        m.kind === "video" ? (
+      {layers.map((layer) => {
+        if ("text" in layer) return <TextLayer key={layer.key} clip={layer.text} playheadSec={playheadSec} />;
+        const { key, clip, media: m, volume, extraOpacity, clipStyle } = layer;
+        return m.kind === "video" ? (
           <VideoLayer
             key={key}
             media={m}
@@ -101,12 +92,8 @@ export function PreviewStage({ aspect }: Props) {
             extraOpacity={extraOpacity}
             clipStyle={clipStyle}
           />
-        ),
-      )}
-
-      {activeTexts.map((t) => (
-        <TextLayer key={t.id} clip={t} playheadSec={playheadSec} />
-      ))}
+        );
+      })}
 
       {activeAudios.map((a) => (
         <AudioLayer key={`${a.trackId}:${a.clip.id}`} {...a} isPlaying={isPlaying} playheadSec={playheadSec} />
@@ -145,7 +132,7 @@ function VideoLayer({
   // plays its own muxed audio — all streams already mixed — so sound never
   // depends on the extracted tracks loading/playing successfully.
   const useExtractedAudio = audioTracks.length > 0 && mutedTracks.length > 0;
-  const speed = clip.speed ?? 1;
+  const speed = resolveSpeed(clip, playheadSec);
   const pitchPreserved = clip.pitchPreserved ?? true;
   // Preview-only skim rate from the transport slider (never affects export).
   const previewRate = useEditor((s) => s.previewRate);
@@ -166,7 +153,7 @@ function VideoLayer({
   useEffect(() => {
     const v = ref.current;
     if (!v) return;
-    const target = clip.sourceInSec + (playheadSec - clip.startSec) * speed;
+    const target = clip.sourceInSec + sourceOffsetAt(clip, playheadSec - clip.startSec);
     if (!Number.isFinite(target)) return;
     if (Math.abs(v.currentTime - target) > (isPlaying ? 0.5 * Math.max(1, previewRate) : 0.08)) {
       try {
@@ -176,7 +163,7 @@ function VideoLayer({
       }
       if (isPlaying) v.play().catch(() => {});
     }
-  }, [playheadSec, clip.startSec, clip.sourceInSec, speed, isPlaying]);
+  }, [playheadSec, clip.startSec, clip.sourceInSec, clip.speedKeyframes, speed, isPlaying]);
 
   // Drive play/pause off isPlaying.
   useEffect(() => {
@@ -223,7 +210,7 @@ function VideoLayer({
           preload="auto"
           crossOrigin="anonymous"
           className="w-full h-full object-contain"
-          style={{ opacity: clip.opacity * extraOpacity, clipPath: cropClipPath(clip.crop) }}
+          style={{ opacity: resolveOpacity(clip, playheadSec) * extraOpacity, clipPath: cropClipPath(clip.crop) }}
         />
       </div>
       {useExtractedAudio &&
@@ -259,7 +246,7 @@ function ExtractedAudioTrack({
 }) {
   const ref = useRef<HTMLAudioElement>(null);
   const effectiveVolume = muted ? 0 : trackVolume;
-  const speed = clip.speed ?? 1;
+  const speed = resolveSpeed(clip, playheadSec);
   const pitchPreserved = clip.pitchPreserved ?? true;
   // Preview-only skim rate from the transport slider (never affects export).
   const previewRate = useEditor((s) => s.previewRate);
@@ -274,7 +261,7 @@ function ExtractedAudioTrack({
   useEffect(() => {
     const a = ref.current;
     if (!a) return;
-    const target = clip.sourceInSec + (playheadSec - clip.startSec) * speed;
+    const target = clip.sourceInSec + sourceOffsetAt(clip, playheadSec - clip.startSec);
     if (!Number.isFinite(target)) return;
     if (Math.abs(a.currentTime - target) > (isPlaying ? 0.5 * Math.max(1, previewRate) : 0.08)) {
       try {
@@ -284,7 +271,7 @@ function ExtractedAudioTrack({
       }
       if (isPlaying) a.play().catch(() => {});
     }
-  }, [playheadSec, clip.startSec, clip.sourceInSec, speed, isPlaying]);
+  }, [playheadSec, clip.startSec, clip.sourceInSec, clip.speedKeyframes, speed, isPlaying]);
 
   useEffect(() => {
     const a = ref.current;
@@ -344,7 +331,7 @@ function ImageLayer({
         src={toPlayableUrl(media.src)}
         alt=""
         className="w-full h-full object-contain"
-        style={{ opacity: clip.opacity * extraOpacity, clipPath: cropClipPath(clip.crop) }}
+        style={{ opacity: resolveOpacity(clip, playheadSec) * extraOpacity, clipPath: cropClipPath(clip.crop) }}
       />
     </div>
   );
@@ -440,7 +427,7 @@ function MuxedAudioLayer({
   playheadSec,
 }: ActiveAudio & { isPlaying: boolean; playheadSec: number }) {
   const ref = useRef<HTMLAudioElement>(null);
-  const speed = clip.speed ?? 1;
+  const speed = resolveSpeed(clip, playheadSec);
   const pitchPreserved = clip.pitchPreserved ?? true;
   // Preview-only skim rate from the transport slider (never affects export).
   const previewRate = useEditor((s) => s.previewRate);
@@ -455,7 +442,7 @@ function MuxedAudioLayer({
   useEffect(() => {
     const a = ref.current;
     if (!a) return;
-    const target = clip.sourceInSec + (playheadSec - clip.startSec) * speed;
+    const target = clip.sourceInSec + sourceOffsetAt(clip, playheadSec - clip.startSec);
     if (!Number.isFinite(target)) return;
     if (Math.abs(a.currentTime - target) > (isPlaying ? 0.5 * Math.max(1, previewRate) : 0.08)) {
       try {
@@ -465,7 +452,7 @@ function MuxedAudioLayer({
       }
       if (isPlaying) a.play().catch(() => {});
     }
-  }, [playheadSec, clip.startSec, clip.sourceInSec, speed, isPlaying]);
+  }, [playheadSec, clip.startSec, clip.sourceInSec, clip.speedKeyframes, speed, isPlaying]);
 
   useEffect(() => {
     const a = ref.current;
@@ -695,20 +682,31 @@ interface VisualEntry {
   clipStyle?: React.CSSProperties;
 }
 
-// One active visual layer per video track, plus the previous clip as an
-// "outgoing" layer during a transition (blended under the incoming one).
-function collectActiveVisuals(
+interface TextEntry {
+  key: string;
+  text: TextClip;
+}
+
+// One active layer per video, image or text track, bottom first, plus the
+// previous clip as an "outgoing" layer during a transition (blended under the
+// incoming one).
+function collectActiveLayers(
   tracks: ReturnType<typeof useEditor.getState>["tracks"],
   clips: ReturnType<typeof useEditor.getState>["clips"],
   media: ReturnType<typeof useEditor.getState>["media"],
   playheadSec: number,
-): VisualEntry[] {
-  const ascending = [...tracks]
-    .filter(isVisualTrack)
-    .sort((a, b) => a.zIndex - b.zIndex);
-  const out: VisualEntry[] = [];
+): (VisualEntry | TextEntry)[] {
+  const out: (VisualEntry | TextEntry)[] = [];
 
-  for (const track of ascending) {
+  for (const track of layerOrder(tracks)) {
+    if (track.kind === "text") {
+      for (const cid of track.clipIds) {
+        const c = clips[cid];
+        if (c?.kind !== "text") continue;
+        if (c.startSec <= playheadSec && playheadSec < c.startSec + c.durationSec) out.push({ key: c.id, text: c });
+      }
+      continue;
+    }
     let active: MediaClip | null = null;
     for (const cid of track.clipIds) {
       const c = clips[cid];
@@ -798,8 +796,9 @@ function collectActiveAudios(
         const mc = c as MediaClip;
         const hasStreamFiles = (m.audioTracks ?? []).some((t) => t.filepath);
         if (!hasStreamFiles && (m.audioTracks?.length ?? 0) > 1) {
-          const speed = mc.speed ?? 1;
-          const key = `${m.id}:${(mc.startSec - mc.sourceInSec / speed).toFixed(3)}:${speed}`;
+          // What's heard right now: the same moment of the file at the same speed.
+          const at = mc.sourceInSec + sourceOffsetAt(mc, playheadSec - mc.startSec);
+          const key = `${m.id}:${at.toFixed(2)}:${resolveSpeed(mc, playheadSec).toFixed(3)}`;
           if (muxedSeen.has(key)) continue;
           muxedSeen.add(key);
         }

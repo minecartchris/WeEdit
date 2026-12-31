@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { appLocalDataDir } from "@tauri-apps/api/path";
 import { create } from "zustand";
-import { makeClipFromMedia } from "@/lib/clips";
+import { clipTimeAt, makeClipFromMedia, sourceSpan } from "@/lib/clips";
 import { importPath } from "@/lib/media";
 import { useEditor } from "@/state/editor";
 import { useIntegrations } from "@/state/integrations";
@@ -87,11 +87,10 @@ export async function runTwitchChat(clipId: string, opts: ChatJobOptions): Promi
   const ed = useEditor.getState();
   const clip = ed.clips[clipId] as MediaClip | undefined;
   if (!clip || clip.kind !== "video") throw new Error("Pick a video clip of the VOD.");
-  const speed = clip.speed ?? 1;
   const begin = clip.sourceInSec;
-  const end = clip.sourceInSec + clip.durationSec * speed;
+  const end = clip.sourceInSec + sourceSpan(clip);
   // VOD time -> timeline time for this clip.
-  const toTimeline = (vodSec: number) => clip.startSec + (vodSec - clip.sourceInSec) / speed;
+  const toTimeline = (vodSec: number) => clip.startSec + clipTimeAt(clip, vodSec - clip.sourceInSec);
 
   const base = (await appLocalDataDir()).replace(/\\/g, "/").replace(/\/$/, "");
   const stem = `${base}/twitch-chat/${opts.vodId}-${Math.floor(begin)}-${Math.ceil(end)}`;
@@ -147,7 +146,8 @@ export async function runTwitchChat(clipId: string, opts: ChatJobOptions): Promi
       ...overlay,
       // Same speed as the stream clip so chat stays in step with it.
       speed: clip.speed,
-      durationSec: Math.min(overlay.durationSec / speed, clip.durationSec),
+      speedKeyframes: clip.speedKeyframes,
+      durationSec: Math.min(clipTimeAt(clip, overlay.durationSec), clip.durationSec),
       // Bottom-right, a third of the frame — move/resize it on the stage.
       xPct: 86,
       yPct: 60,
